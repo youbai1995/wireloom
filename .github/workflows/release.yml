@@ -1,0 +1,57 @@
+name: Release
+
+# Push a tag like `v0.2.0` to build the NSIS installer, sign it with the
+# updater keypair, and publish everything (installer + latest.json) to a
+# GitHub Release. The in-app "检查更新" button reads that latest.json.
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+jobs:
+  release:
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+          - platform: macos-latest
+            # Builds a universal (Intel + Apple Silicon) binary in one job.
+            args: "--target universal-apple-darwin"
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Repo secrets — see agent-hub-updater.key(.pub) generated locally
+          # via `cargo tauri signer generate`. TAURI_SIGNING_PRIVATE_KEY is
+          # the *contents* of the .key file; the password secret can be an
+          # empty string if the key was generated without one.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # macOS code signing/notarization (optional — leave the repo
+          # secrets unset and these become empty strings, which
+          # tauri-action treats as "skip signing"; the .app/.dmg still
+          # builds, just unsigned, and Gatekeeper will warn users on
+          # first launch until an Apple Developer ID is added here).
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          projectPath: crates/agent-hub-gui
+          tagName: ${{ github.ref_name }}
+          releaseName: "WireLoom ${{ github.ref_name }}"
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args || '' }}

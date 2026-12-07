@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 440" width="100%" height="100%" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+  <rect width="1000" height="440" rx="12" fill="#F6F4EF" stroke="#D5D0C6" stroke-width="1.5"/>
+
+  <!-- Left Column: Session Hub -->
+  <g transform="translate(24, 24)">
+    <text x="0" y="20" font-size="17" font-weight="700" fill="#171614">跨工具本地会话历史 (Session Hub)</text>
+    <text x="0" y="40" font-size="12" fill="#57544E">解析 Claude Code · Codex · DeepSeek Harness · Gemini CLI · OpenClaw</text>
+
+    <rect x="0" y="54" width="464" height="356" rx="10" fill="#FAF9F5" stroke="#E4E0D7"/>
+
+    <!-- Session Item 1 -->
+    <g transform="translate(14, 70)">
+      <rect width="436" height="96" rx="8" fill="#E6F3F5" stroke="#9ED3DC"/>
+      <rect x="12" y="12" width="76" height="20" rx="4" fill="#0E7A8A"/>
+      <text x="20" y="26" font-size="10.5" font-weight="600" fill="#FFFFFF">Claude Code</text>
+      <text x="98" y="26" font-size="11.5" fill="#57544E" font-family="Consolas, monospace">D:\projects\wireloom</text>
+      <text x="12" y="50" font-size="13" font-weight="600" fill="#171614">实现 Responses API 与 Gemini thought_signature 桥接</text>
+      <text x="12" y="74" font-size="11" fill="#57544E" font-family="Consolas, monospace">18 msgs · In 142.8k / Out 19.4k tokens</text>
+      <rect x="336" y="56" width="88" height="26" rx="5" fill="#0E7A8A"/>
+      <text x="348" y="73" font-size="11" font-weight="600" fill="#FFFFFF">终端恢复会话</text>
+    </g>
+
+    <!-- Session Item 2 -->
+    <g transform="translate(14, 178)">
+      <rect width="436" height="96" rx="8" fill="#FAF9F5" stroke="#E4E0D7"/>
+      <rect x="12" y="12" width="58" height="20" rx="4" fill="#EFECE5"/>
+      <text x="22" y="26" font-size="10.5" font-weight="600" fill="#171614">Codex</text>
+      <text x="80" y="26" font-size="11.5" fill="#57544E" font-family="Consolas, monospace">D:\projects\core-engine</text>
+      <text x="12" y="50" font-size="13" font-weight="600" fill="#171614">重构异步流式 SSE 转换器并补充单元测试</text>
+      <text x="12" y="74" font-size="11" fill="#8C877E" font-family="Consolas, monospace">12 msgs · In 84.1k / Out 11.2k tokens</text>
+      <rect x="336" y="56" width="88" height="26" rx="5" fill="#EFECE5" stroke="#D5D0C6"/>
+      <text x="348" y="73" font-size="11" font-weight="600" fill="#171614">终端恢复会话</text>
+    </g>
+
+    <!-- Session Item 3 -->
+    <g transform="translate(14, 286)">
+      <rect width="436" height="96" rx="8" fill="#FAF9F5" stroke="#E4E0D7"/>
+      <rect x="12" y="12" width="108" height="20" rx="4" fill="#EFECE5"/>
+      <text x="20" y="26" font-size="10.5" font-weight="600" fill="#171614">DeepSeek Harness</text>
+      <text x="130" y="26" font-size="11.5" fill="#57544E" font-family="Consolas, monospace">~/.dsh/sessions</text>
+      <text x="12" y="50" font-size="13" font-weight="600" fill="#171614">排查跨平台安装包 SHA-512 校验与原子目录切换</text>
+      <text x="12" y="74" font-size="11" fill="#8C877E" font-family="Consolas, monospace">9 msgs · In 52.0k / Out 8.6k tokens</text>
+    </g>
+  </g>
+
+  <!-- Right Column: Telemetry & Request Log -->
+  <g transform="translate(512, 24)">
+    <text x="0" y="20" font-size="17" font-weight="700" fill="#171614">网关可观测看板与请求元数据日志</text>
+    <text x="0" y="40" font-size="12" fill="#57544E">仅记录本地状态码、时延与 Token 消耗，不保存任何 Prompt 正文</text>
+
+    <!-- KPI Cards -->
+    <g transform="translate(0, 54)">
+      <rect x="0" y="0" width="146" height="74" rx="8" fill="#FAF9F5" stroke="#E4E0D7"/>
+      <text x="14" y="24" font-size="11.5" fill="#8C877E">今日请求总数</text>
+      <text x="14" y="54" font-size="22" font-weight="700" fill="#171614" font-family="Consolas, monospace">342</text>
+      <text x="82" y="53" font-size="11" font-weight="600" fill="#1F7A4C">99.4% 2xx</text>
+
+      <rect x="159" y="0" width="146" height="74" rx="8" fill="#FAF9F5" stroke="#E4E0D7"/>
+      <text x="173" y="24" font-size="11.5" fill="#8C877E">今日输入 Tokens</text>
+      <text x="173" y="54" font-size="22" font-weight="700" fill="#0E7A8A" font-family="Consolas, monospace">1.84M</text>
+
+      <rect x="318" y="0" width="146" height="74" rx="8" fill="#FAF9F5" stroke="#E4E0D7"/>
+      <text x="332" y="24" font-size="11.5" fill="#8C877E">今日输出 Tokens</text>
+      <text x="332" y="54" font-size="22" font-weight="700" fill="#171614" font-family="Consolas, monospace">216.5K</text>
+    </g>
+
+    <!-- Request Log Table -->
+    <g transform="translate(0, 142)">
+      <rect width="464" height="268" rx="10" fill="#FAF9F5" stroke="#E4E0D7"/>
+      <rect width="464" height="36" rx="10" fill="#EFECE5"/>
+      <text x="14" y="23" font-size="11.5" font-weight="700" fill="#57544E">客户端</text>
+      <text x="118" y="23" font-size="11.5" font-weight="700" fill="#57544E">上游模型</text>
+      <text x="278" y="23" font-size="11.5" font-weight="700" fill="#57544E">状态</text>
+      <text x="332" y="23" font-size="11.5" font-weight="700" fill="#57544E">时延</text>
+      <text x="394" y="23" font-size="11.5" font-weight="700" fill="#57544E">In / Out</text>
+
+      <!-- Log rows -->
+      <g font-family="Consolas, monospace" font-size="11.5">
+        <text x="14" y="64" fill="#171614">claude-code</text>
+        <text x="118" y="64" fill="#0E7A8A">gemini-2.5-pro</text>
+        <text x="278" y="64" fill="#1F7A4C" font-weight="700">200</text>
+        <text x="332" y="64" fill="#57544E">1.82s</text>
+        <text x="394" y="64" fill="#57544E">14.2k/890</text>
+
+        <line x1="12" y1="80" x2="452" y2="80" stroke="#E4E0D7"/>
+        <text x="14" y="106" fill="#171614">codex</text>
+        <text x="118" y="106" fill="#0E7A8A">deepseek-reasoner</text>
+        <text x="278" y="106" fill="#1F7A4C" font-weight="700">200</text>
+        <text x="332" y="106" fill="#57544E">3.41s</text>
+        <text x="394" y="106" fill="#57544E">9.8k/1.4k</text>
+
+        <line x1="12" y1="122" x2="452" y2="122" stroke="#E4E0D7"/>
+        <text x="14" y="148" fill="#171614">claude-desktop</text>
+        <text x="118" y="148" fill="#0E7A8A">kimi-k2.5</text>
+        <text x="278" y="148" fill="#1F7A4C" font-weight="700">200</text>
+        <text x="332" y="148" fill="#57544E">2.15s</text>
+        <text x="394" y="148" fill="#57544E">6.1k/520</text>
+
+        <line x1="12" y1="164" x2="452" y2="164" stroke="#E4E0D7"/>
+        <text x="14" y="190" fill="#171614">dsh-desktop</text>
+        <text x="118" y="190" fill="#0E7A8A">Qwen3-Coder-480B</text>
+        <text x="278" y="190" fill="#1F7A4C" font-weight="700">200</text>
+        <text x="332" y="190" fill="#57544E">1.29s</text>
+        <text x="394" y="190" fill="#57544E">11.0k/740</text>
+
+        <line x1="12" y1="206" x2="452" y2="206" stroke="#E4E0D7"/>
+        <text x="14" y="232" fill="#171614">claude-code</text>
+        <text x="118" y="232" fill="#0E7A8A">claude-sonnet-4-5</text>
+        <text x="278" y="232" fill="#1F7A4C" font-weight="700">200</text>
+        <text x="332" y="232" fill="#57544E">0.94s</text>
+        <text x="394" y="232" fill="#57544E">18.4k/610</text>
+      </g>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 460" width="100%" height="100%" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+  <rect width="1000" height="460" rx="12" fill="#F6F4EF" stroke="#D5D0C6" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <g transform="translate(28, 26)">
+    <text x="0" y="20" font-size="19" font-weight="700" fill="#171614">MCP 服务与 Skill 技能跨工具同步矩阵 (SSOT)</text>
+    <text x="0" y="42" font-size="12.5" fill="#57544E">单一事实源保存在 ~/.agent-hub/，按需勾选即可同步至本机已安装的 CLI 与 AI IDE，绝不破坏用户手写配置</text>
+
+    <rect x="750" y="4" width="90" height="32" rx="6" fill="#EFECE5" stroke="#D5D0C6"/>
+    <text x="765" y="24" font-size="12" font-weight="600" fill="#171614">+ 本地导入</text>
+    <rect x="848" y="4" width="96" height="32" rx="6" fill="#0E7A8A"/>
+    <text x="862" y="24" font-size="12" font-weight="600" fill="#FFFFFF">+ GitHub 安装</text>
+  </g>
+
+  <!-- Matrix Table Container -->
+  <g transform="translate(28, 86)">
+    <rect width="944" height="344" rx="10" fill="#FAF9F5" stroke="#E4E0D7" stroke-width="1"/>
+
+    <!-- Table Header -->
+    <rect width="944" height="44" rx="10" fill="#EFECE5"/>
+    <text x="20" y="27" font-size="12" font-weight="700" fill="#57544E">名称 / 来源 (SSOT)</text>
+    <text x="310" y="27" font-size="12" font-weight="700" fill="#57544E">类型</text>
+    <text x="410" y="27" font-size="12" font-weight="700" fill="#171614" text-anchor="middle">Claude Code</text>
+    <text x="515" y="27" font-size="12" font-weight="700" fill="#171614" text-anchor="middle">Codex</text>
+    <text x="620" y="27" font-size="12" font-weight="700" fill="#171614" text-anchor="middle">Claude 桌面</text>
+    <text x="720" y="27" font-size="12" font-weight="700" fill="#171614" text-anchor="middle">DSH</text>
+    <text x="810" y="27" font-size="12" font-weight="700" fill="#171614" text-anchor="middle">Cursor</text>
+    <text x="895" y="27" font-size="12" font-weight="700" fill="#171614" text-anchor="middle">Trae</text>
+
+    <!-- Row 1 -->
+    <g transform="translate(0, 48)">
+      <line x1="0" y1="72" x2="944" y2="72" stroke="#E4E0D7"/>
+      <text x="20" y="28" font-size="14" font-weight="700" fill="#171614">context7-mcp</text>
+      <text x="20" y="48" font-size="11.5" fill="#8C877E" font-family="Consolas, monospace">npx -y @upstash/context7-mcp</text>
+      <rect x="300" y="22" width="54" height="22" rx="4" fill="#E6F3F5"/>
+      <text x="311" y="37" font-size="11" font-weight="600" fill="#0E7A8A" font-family="Consolas, monospace">STDIO</text>
+
+      <!-- Toggles -->
+      <circle cx="410" cy="34" r="10" fill="#0E7A8A"/><path d="M405 34 l3.5 3.5 l6.5 -7" stroke="#FFF" stroke-width="2" fill="none"/>
+      <circle cx="515" cy="34" r="10" fill="#0E7A8A"/><path d="M510 34 l3.5 3.5 l6.5 -7" stroke="#FFF" stroke-width="2" fill="none"/>
+      <circle cx="620" cy="34" r="10" fill="#0E7A8A"/><path d="M615 34 l3.5 3.5 l6.5 -7" stroke="#FFF" stroke-width="2" fill="none"/>
+      <text x="720" y="38" font-size="12" fill="#8C877E" text-anchor="middle">—</text>
+      <circle cx="810" cy="34" r="10" fill="#0E7A8A"/><path d="M805 34 l3.5 3.5 l6.5 -7" stroke="#FFF" stroke-width="2" fill="none"/>
+      <circle cx="895" cy="34" r="10" fill="#0E7A8A"/><path d="M890 34 l3.5 3.5 l6.5 -7" stroke="#FFF" stroke-width="2" fill="none"/>
+    </g>
+
+    <!-- Row 2 -->
+    <g transform="translate(0, 120)">
+      <line x1="0" y1="72" x2="944" y2="72" stroke="#E4E0D7"/>
+      <text x="20" y="28" font-size="14" font-weight="700" fill="#171614">playwright-browser</text>
+      <text x="20" y="48" font-size="11.5" fill="#8C877E" font-family="Consolas, monospace">http://127.0.0.1:8931/mcp</text>
+      <rect x="300" y="22" width="54" height="22" rx="4" fill="#EAF5EE"/>
+      <text x="313" y="37" font-size="11" font-weight="600" fill="#1F7A4C" font-family="Consolas, monospace">HTTP</text>
+
+      <circle cx="410" cy="34" r="10" fill="#0E7A8A"/><path d="M405 34 l3.5 3.5 l6.5 -7" stroke="#FFF" stroke-width="2" fill="none"/>
+      <circle cx="515" cy="34" r="10" fill="#0E7A8A"/><path d="M510 34 l3.5 3.5 l6.5 -7" stroke="#FFF" stroke-width="2" fill="none"/>
+      <circle cx="620" cy="34" r="10" fill="#E4E0D7"/>
+      <text x="720" y="38" font-size="12" fill="#8C877E" text-anchor="middle">—</text>
+      <circle cx="810" cy="34" r="10" fill="#0E7A8A"/><path d="M805 34 l3.5 3.5 l6.5 -7" stroke="#FFF" stroke-width="2" fill="none"/>
+      <circle cx="895" cy="34" r="10" fill="#E4E0D7"/>
+    </g>
+
+    <!-- Row 3: Skill -->
+    <g transform="translate(0, 192)">
+      <line x1="0" y1="72" x2="944" y2="72" stroke="#E4E0D7"/>
+      <text x="20" y="28" font-size="14" font-weight="700" fill="#171614">frontend-design (SKILL.md)</text>
+      <text x="20" y="48" font-size="11.5" fill="#8C877E" font-family="Consolas, monospace">github: anthropics/skills · skills/frontend-design</text>
+      <rect x="300" y="22" width="54" height="22" rx="4" fill="#FCF3E3"/>
+      <text x="311" y="37" font-size="11" font-weight="600" fill="#B86B11" font-family="Consolas, monospace">SKILL</text>
+
+      <circle cx="410" cy="34" r="10" fill="#0E7A8A"/><path d="M405 34 l3.5 3.5 l6.5 -7" stroke="#FFF" stroke-width="2" fill="none"/>
+      <circle cx="515" cy="34" r="10" fill="#0E7A8A"/><path d="M510 34 l3.5 3.5 l6.5 -7" stroke="#FFF" stroke-width="2" fill="none"/>
+      <text x="620" y="38" font-size="12" fill="#8C877E" text-anchor="middle">—</text>
+      <circle cx="720" cy="34" r="10" fill="#0E7A8A"/><path d="M715 34 l3.5 3.5 l6.5 -7" stroke="#FFF" stroke-width="2" fill="none"/>
+      <circle cx="810" cy="34" r="10" fill="#0E7A8A"/><path d="M805 34 l3.5 3.5 l6.5 -7" stroke="#FFF" stroke-width="2" fill="none"/>
+      <circle cx="895" cy="34" r="10" fill="#0E7A8A"/><path d="M890 34 l3.5 3.5 l6.5 -7" stroke="#FFF" stroke-width="2" fill="none"/>
+    </g>
+
+    <!-- Row 4: Skill -->
+    <g transform="translate(0, 264)">
+      <text x="20" y="28" font-size="14" font-weight="700" fill="#171614">mcp-builder (SKILL.md)</text>
+      <text x="20" y="48" font-size="11.5" fill="#8C877E" font-family="Consolas, monospace">~/.agent-hub/skills/mcp-builder · 还支持 Windsurf / Gemini CLI / OpenClaw</text>
+      <rect x="300" y="22" width="54" height="22" rx="4" fill="#FCF3E3"/>
+      <text x="311" y="37" font-size="11" font-weight="600" fill="#B86B11" font-family="Consolas, monospace">SKILL</text>
+
+      <circle cx="410" cy="34" r="10" fill="#0E7A8A"/><path d="M405 34 l3.5 3.5 l6.5 -7" stroke="#FFF" stroke-width="2" fill="none"/>
+      <circle cx="515" cy="34" r="10" fill="#0E7A8A"/><path d="M510 34 l3.5 3.5 l6.5 -7" stroke="#FFF" stroke-width="2" fill="none"/>
+      <text x="620" y="38" font-size="12" fill="#8C877E" text-anchor="middle">—</text>
+      <circle cx="720" cy="34" r="10" fill="#0E7A8A"/><path d="M715 34 l3.5 3.5 l6.5 -7" stroke="#FFF" stroke-width="2" fill="none"/>
+      <circle cx="810" cy="34" r="10" fill="#E4E0D7"/>
+      <circle cx="895" cy="34" r="10" fill="#0E7A8A"/><path d="M890 34 l3.5 3.5 l6.5 -7" stroke="#FFF" stroke-width="2" fill="none"/>
+    </g>
+  </g>
+</svg>

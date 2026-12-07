@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <defs>
+    <mask id="wl-tray-cut">
+      <rect width="32" height="32" fill="#fff"/>
+      <path d="M5.5 9.5L11.2 22.5L18 10.5" fill="none" stroke="#000" stroke-width="6.2" stroke-linecap="round" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+  <path d="M14 10.5L20.8 22.5L26.5 9.5" fill="none" stroke="#000" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" mask="url(#wl-tray-cut)"/>
+  <path d="M5.5 9.5L11.2 22.5L18 10.5" fill="none" stroke="#000" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

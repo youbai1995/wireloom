@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/agent-hub-core",
+    "crates/agent-hub-gui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+
+[profile.dev]
+# Dependency artifacts dominate a debug build: 523 crates' worth of rlibs and,
+# on Windows, fat PDBs. The default (`debug = true`, full info) is what pushed
+# `target/debug/deps` to 6.4 GB. Line tables keep the file:line shown in panic
+# backtraces — the part that actually gets used — and drop variable-level info.
+debug = "line-tables-only"
+
+[profile.release]
+opt-level = "s"
+# `lto = true` is fat LTO: one codegen unit across all 523 crates, which needs
+# several GB of RAM at link time and is what got the release build OOM-killed on
+# a machine with ~4 GB free. Thin LTO builds 2-3x faster for a few percent more
+# binary size.
+lto = "thin"
+strip = true

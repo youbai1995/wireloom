@@ -1,0 +1,18 @@
+mod anthropic;
+mod convert;
+mod openai;
+mod providers;
+mod responses;
+mod server;
+
+pub use providers::{
+    active_provider_for, active_selection, add_provider, build_http_client, clear_active,
+    deepseek_provider, delete_provider, desktop_provider, desktop_selected_provider,
+    disable_deepseek, disable_desktop, fetch_models, fetch_models_with_options,
+    fetch_models_with_protocol, list_providers, presets, preview_deepseek_provider,
+    preview_desktop_provider, set_active, set_deepseek_provider, set_desktop_provider, set_enabled,
+    set_tool_model, test_connection, test_connection_with_options, test_connection_with_protocol,
+    update_provider, ActiveSelection, DesktopSelection, EnabledFlags, ProviderInput,
+    ProviderPreset, ProviderProfile, ProviderProtocol, ToolModelSelection, PROXY_PORT_FILE_NAME,
+};
+pub use server::{proxy_base_url, run_proxy, ProxyHandle};

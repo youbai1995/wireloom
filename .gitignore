@@ -1,0 +1,21 @@
+/target/
+/build_log.txt
+/ws_build.txt
+/PROGRESS.md
+/Agent-Hub-*.exe
+/WireLoom-*.exe
+/build-test-package.cmd
+/.claude/
+/.agents/
+/skills-lock.json
+/crates/agent-hub-gui/gen/schemas/
+/docs/cli-management-review.md
+/docs/design/_src_prototype.html
+/docs/design/cli-redesign-prototype.html
+/docs/design/icon-system.html
+/docs/design/app-icon/tauri/
+
+# Keep private signing material outside this project; this rule is a safeguard
+# if a local copy is accidentally placed here again. The public key is safe.
+/agent-hub-updater.key
+

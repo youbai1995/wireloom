@@ -1,0 +1,39 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "WireLoom",
+  "version": "0.1.0",
+  "identifier": "com.wireloom.desktop",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "WireLoom",
+        "width": 1000,
+        "height": 700
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "createUpdaterArtifacts": false,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDkxRUE3NENGQzZERTFGNzYKUldSMkg5N0d6M1Rxa1ZWQmhVajMrUndwem1HZXdOL1R3L2MyWWN1YlpaUlJ6dzdzTW4yajZEOUYK",
+      "endpoints": [
+        "https://github.com/youbai1995/wireloom/releases/latest/download/latest.json"
+      ]
+    }
+  }
+}

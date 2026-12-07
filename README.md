@@ -1,4 +1,4 @@
-# WireLoom（原名 Agent Hub）
+# WireLoom
 
 WireLoom 是一个面向本地 AI 编码工具的一站式桌面管理与协议路由工作台，使用 **Rust、Tauri 2 和原生静态 HTML** 构建（无需 Node.js 构建链），界面以中文为主。项目尚处于发布前阶段；当前公开源码不代表已提供正式签名发行版。
 
@@ -68,12 +68,12 @@ cargo tauri build --bundles nsis
 ```
 
 项目结构：
-- `crates/agent-hub-core`：代理网关、协议转换、CLI/桌面端管理、配置注入、MCP/Skill 同步与会话解析核心库（Crate 保持原名 `agent-hub-core`）。
+- `crates/agent-hub-core`：代理网关、协议转换、CLI/桌面端管理、配置注入、MCP/Skill 同步与会话解析核心库。
 - `crates/agent-hub-gui`：Tauri 2 桌面端命令层与 `ui/index.html` 界面。
 
 ## 本地数据与隐私
 
-为保持向后兼容，本地状态统一存放在 `~/.agent-hub/` 目录下：
+本地状态统一存放在 `~/.agent-hub/` 目录下：
 
 - `~/.agent-hub/providers.json` 保存供应商配置（含 **明文 API Key**），`~/.agent-hub/launch_config.json` 保存用户自定义的 CLI 启动参数与环境变量（同样为**明文存储**）。目前未使用系统钥匙串加密，请妥善保护本机账户及备份文件，切勿上传至公开仓库。
 - 应用在修改 Claude Code / Codex / Claude Desktop / DeepSeek Harness 配置以切换代理或同步 MCP 前，会在 `~/.agent-hub/backups/` 留存原配置备份。
@@ -87,4 +87,4 @@ cargo tauri build --bundles nsis
 
 本项目自身的原创源码采用 **GNU GPL v3.0 only**（SPDX：`GPL-3.0-only`）；完整条款见 [LICENSE](LICENSE)。
 
-Copyright (C) 2026 WireLoom (Agent Hub) contributors. 本软件不提供任何担保；详情见许可证第 15–17 节。
+Copyright (C) 2026 WireLoom contributors. 本软件不提供任何担保；详情见许可证第 15–17 节。

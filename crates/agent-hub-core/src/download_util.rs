@@ -123,24 +123,32 @@ pub async fn resolve_github_mirror_asset(
     repo: &str,
     asset_names: &[&str],
 ) -> anyhow::Result<MirrorAssetInfo> {
-    // 1. Try jsDelivr CDN manifest.json first
-    let jsdelivr_url = format!("https://fastly.jsdelivr.net/gh/{repo}@main/manifest.json");
-    if let Ok(resp) = client
-        .get(&jsdelivr_url)
-        .timeout(std::time::Duration::from_secs(6))
-        .send()
-        .await
-    {
-        if resp.status().is_success() {
-            if let Ok(manifest) = resp.json::<MirrorManifestFile>().await {
-                for wanted in asset_names {
-                    if let Some(entry) = manifest.assets.get(*wanted) {
-                        if !entry.url.trim().is_empty() {
-                            return Ok(MirrorAssetInfo {
-                                version: entry.version.trim().to_string(),
-                                url: entry.url.trim().to_string(),
-                                sha256: entry.sha256.clone(),
-                            });
+    // 1. Try CDN / raw `manifest.json` endpoints first (bypasses GitHub API
+    //    60 req/hr unauthenticated rate limit on shared IPs)
+    let manifest_urls = [
+        format!("https://fastly.jsdelivr.net/gh/{repo}@main/manifest.json"),
+        format!("https://ghfast.top/https://raw.githubusercontent.com/{repo}/main/manifest.json"),
+        format!("https://gh-proxy.com/https://raw.githubusercontent.com/{repo}/main/manifest.json"),
+        format!("https://raw.githubusercontent.com/{repo}/main/manifest.json"),
+    ];
+    for manifest_url in &manifest_urls {
+        if let Ok(resp) = client
+            .get(manifest_url)
+            .timeout(std::time::Duration::from_secs(6))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(manifest) = resp.json::<MirrorManifestFile>().await {
+                    for wanted in asset_names {
+                        if let Some(entry) = manifest.assets.get(*wanted) {
+                            if !entry.url.trim().is_empty() {
+                                return Ok(MirrorAssetInfo {
+                                    version: entry.version.trim().to_string(),
+                                    url: entry.url.trim().to_string(),
+                                    sha256: entry.sha256.clone(),
+                                });
+                            }
                         }
                     }
                 }

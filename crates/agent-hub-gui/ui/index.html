@@ -3612,6 +3612,7 @@
           row.appendChild(infoBox);
 
           const actions = uiEl("div", "acts");
+          const extras = [];
           if (info) {
             const refreshBtn = uiButton("刷新", "i-reinstall", "btn quiet");
             refreshBtn.onclick = () => refreshAntigravityDesktopCard();
@@ -3628,28 +3629,48 @@
             };
             actions.append(refreshBtn, launchBtn);
           } else if (!unsupported) {
-            const installBtn = uiButton("下载官方安装器", "i-download", "btn quiet");
-            installBtn.onclick = async () => {
-              installBtn.disabled = true;
-              setBtnLabel(installBtn, "下载中…");
+            const mirror = document.createElement("input");
+            mirror.className = "inp";
+            mirror.type = "url";
+            mirror.placeholder =
+              "备用 HTTPS 安装包地址（可选，留空默认自动尝试 GitHub 镜像源与 Google 官方源）";
+            mirror.setAttribute("aria-label", "Antigravity 备用 HTTPS 安装包地址");
+            const mirrorBox = uiEl("div", "app-extra");
+            mirrorBox.appendChild(mirror);
+            extras.push(mirrorBox);
+
+            const runAgyDesktopInstall = async (btn, cmd, args) => {
+              btn.disabled = true;
               const log = document.getElementById("install-log");
               log.style.display = "block";
               log.textContent = "";
               resetProgressBar();
               try {
-                const message = await invoke("install_antigravity_desktop");
+                const message = await invoke(cmd, args);
                 appendLog(`\n${message}`, "ok");
               } catch (err) {
-                appendLog(`\n下载或打开失败: ${err}`, "err");
+                appendLog(`\n操作失败: ${err}`, "err");
               } finally {
                 resetProgressBar();
                 await refreshAntigravityDesktopCard();
               }
             };
-            actions.appendChild(installBtn);
+
+            const importBtn = uiButton("导入本地安装包", "i-folder", "btn quiet");
+            importBtn.onclick = () =>
+              runAgyDesktopInstall(importBtn, "import_antigravity_desktop", {});
+            const installBtn = uiButton("下载并安装", "i-download", "btn primary");
+            installBtn.onclick = () =>
+              runAgyDesktopInstall(installBtn, "install_antigravity_desktop", {
+                mirrorUrl: mirror.value.trim() || null,
+              });
+            actions.append(importBtn, installBtn);
           }
           row.appendChild(actions);
           item.appendChild(row);
+          for (const extra of extras) {
+            item.appendChild(extra);
+          }
           if (info && !unsupported) {
             item.appendChild(
               uiRouteLine({

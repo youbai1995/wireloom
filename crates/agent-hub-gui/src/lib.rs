@@ -43,6 +43,7 @@ pub fn run() {
             commands::get_antigravity_desktop_status,
             commands::antigravity_desktop_unsupported_reason,
             commands::install_antigravity_desktop,
+            commands::import_antigravity_desktop,
             commands::launch_antigravity_desktop,
             commands::list_common_desktop_apps,
             commands::launch_common_desktop_app,

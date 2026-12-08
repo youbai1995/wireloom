@@ -175,9 +175,20 @@ pub fn antigravity_desktop_unsupported_reason() -> Option<&'static str> {
 }
 
 #[tauri::command]
-pub async fn install_antigravity_desktop(app: AppHandle) -> Result<String, String> {
+pub async fn install_antigravity_desktop(
+    app: AppHandle,
+    mirror_url: Option<String>,
+) -> Result<String, String> {
     let tx = spawn_progress_forwarder(app);
-    desktop_apps::install_antigravity_desktop(tx)
+    desktop_apps::install_antigravity_desktop(tx, mirror_url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn import_antigravity_desktop(app: AppHandle) -> Result<String, String> {
+    let tx = spawn_progress_forwarder(app);
+    desktop_apps::import_antigravity_desktop(tx)
         .await
         .map_err(|e| e.to_string())
 }

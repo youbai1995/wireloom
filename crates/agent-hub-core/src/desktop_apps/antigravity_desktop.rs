@@ -6,6 +6,7 @@ const TOOL_ID: &str = "antigravity-desktop";
 const DOWNLOAD_PAGE_URL: &str = "https://antigravity.google/download";
 const FALLBACK_BUILD: &str = "2.39.0-6460267027103744";
 const GCS_HUB_PREFIX: &str = "https://storage.googleapis.com/antigravity-public/antigravity-hub/";
+const DEFAULT_MIRROR_REPO: &str = "youbai1995/antigravity-desktop-mirror";
 
 fn progress(sink: &ProgressSink, message: impl Into<String>) {
     let _ = sink.send(InstallProgress {
@@ -23,17 +24,53 @@ pub fn unsupported_reason() -> Option<&'static str> {
     }
 }
 
-fn platform_artifact() -> anyhow::Result<(&'static str, &'static str)> {
+fn platform_artifact() -> anyhow::Result<(&'static str, &'static str, &'static [&'static str])> {
     if let Some(reason) = unsupported_reason() {
         anyhow::bail!("{reason}");
     }
     match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("windows", "x86_64") => Ok(("windows-x64", "Antigravity-x64.exe")),
-        ("windows", "aarch64") => Ok(("windows-arm", "Antigravity-arm64.exe")),
-        ("macos", "aarch64") => Ok(("darwin-arm", "Antigravity.dmg")),
-        ("macos", "x86_64") => Ok(("darwin-x64", "Antigravity.dmg")),
+        ("windows", "x86_64") => Ok((
+            "windows-x64",
+            "Antigravity-x64.exe",
+            &["Antigravity-x64.exe"],
+        )),
+        ("windows", "aarch64") => Ok((
+            "windows-arm",
+            "Antigravity-arm64.exe",
+            &["Antigravity-arm64.exe"],
+        )),
+        ("macos", "aarch64") => Ok((
+            "darwin-arm",
+            "Antigravity.dmg",
+            &[
+                "Antigravity-darwin-arm64.dmg",
+                "Antigravity-arm64.dmg",
+                "Antigravity.dmg",
+            ],
+        )),
+        ("macos", "x86_64") => Ok((
+            "darwin-x64",
+            "Antigravity.dmg",
+            &[
+                "Antigravity-darwin-x64.dmg",
+                "Antigravity-x64.dmg",
+                "Antigravity.dmg",
+            ],
+        )),
         _ => anyhow::bail!("不支持的平台架构"),
     }
+}
+
+fn validate_mirror(url: &str) -> anyhow::Result<()> {
+    let parsed = reqwest::Url::parse(url)?;
+    anyhow::ensure!(parsed.scheme() == "https", "备用下载地址必须使用 HTTPS");
+    anyhow::ensure!(parsed.host_str().is_some(), "备用下载地址缺少主机名");
+    anyhow::ensure!(
+        parsed.username().is_empty() && parsed.password().is_none(),
+        "备用下载地址不得包含账号或密码"
+    );
+    anyhow::ensure!(parsed.fragment().is_none(), "备用下载地址不得包含片段");
+    Ok(())
 }
 
 fn fallback_installer_url(platform_slug: &str, filename: &str) -> String {
@@ -58,7 +95,50 @@ fn extract_hub_url_from_html(html: &str, platform_slug: &str, filename: &str) ->
     None
 }
 
-async fn resolve_installer_url(
+async fn resolve_via_mirror_repo(
+    client: &reqwest::Client,
+    mirror_asset_names: &[&str],
+) -> anyhow::Result<String> {
+    let repo = std::env::var("WIRELOOM_ANTIGRAVITY_MIRROR_REPO")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_MIRROR_REPO.to_string());
+    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let json: serde_json::Value = client
+        .get(&url)
+        .header("User-Agent", "wireloom-desktop-installer")
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+
+    let assets = json
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow::anyhow!("镜像仓库 Release 缺少 assets"))?;
+
+    for wanted in mirror_asset_names {
+        if let Some(asset) = assets.iter().find(|a| {
+            a.get("name")
+                .and_then(|n| n.as_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(wanted))
+        }) {
+            if let Some(dl) = asset
+                .get("browser_download_url")
+                .and_then(|u| u.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                return Ok(dl.to_string());
+            }
+        }
+    }
+    anyhow::bail!("镜像仓库 Release 中未找到当前平台安装包")
+}
+
+async fn resolve_official_installer_url(
     client: &reqwest::Client,
     platform_slug: &str,
     filename: &str,
@@ -80,24 +160,43 @@ async fn resolve_installer_url(
     fallback_installer_url(platform_slug, filename)
 }
 
-async fn download_installer(sink: &ProgressSink) -> anyhow::Result<PathBuf> {
-    let (platform_slug, filename) = platform_artifact()?;
-    let dir = crate::tools_dir()?.join(TOOL_ID);
-    std::fs::create_dir_all(&dir)?;
-    let dest = dir.join(format!("{}-{filename}", uuid::Uuid::new_v4()));
-    let temp = dest.with_extension("partial");
-    let client = reqwest::Client::builder()
-        .user_agent("agent-hub-desktop-installer")
-        .build()?;
+fn candidate_http_clients() -> Vec<(String, reqwest::Client)> {
+    let mut out = Vec::new();
+    if let Ok(direct) = reqwest::Client::builder()
+        .user_agent("wireloom-desktop-installer")
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .build()
+    {
+        out.push(("直连".to_string(), direct));
+    }
+    if let Ok(providers) = crate::proxy::list_providers() {
+        let mut seen = std::collections::HashSet::new();
+        for p in providers {
+            let proxy_url = p.proxy_url.trim();
+            if !proxy_url.is_empty() && seen.insert(proxy_url.to_string()) {
+                if let Ok(proxied) = crate::proxy::build_http_client(
+                    Some(proxy_url),
+                    Some(std::time::Duration::from_secs(900)),
+                ) {
+                    out.push((format!("代理 ({proxy_url})"), proxied));
+                }
+            }
+        }
+    }
+    out
+}
 
-    progress(sink, "正在解析 Google Antigravity 桌面版最新下载地址...");
-    let url = resolve_installer_url(&client, platform_slug, filename).await;
-
-    progress(sink, "从 Google 官方源下载 Antigravity 桌面版安装包...");
+async fn download_from_url(
+    client: &reqwest::Client,
+    url: &str,
+    temp: &Path,
+    dest: &Path,
+    sink: &ProgressSink,
+) -> anyhow::Result<PathBuf> {
     let progress_sink = sink.clone();
     let last_percent = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(-1));
     let result =
-        crate::download_util::download_parallel(&client, &url, &temp, move |downloaded, total| {
+        crate::download_util::download_parallel(client, url, temp, move |downloaded, total| {
             let Some(total) = total.filter(|total| *total > 0) else {
                 return;
             };
@@ -113,22 +212,79 @@ async fn download_installer(sink: &ProgressSink) -> anyhow::Result<PathBuf> {
                 );
             }
         })
-        .await;
+        .await
+        .and_then(|()| {
+            let actual = std::fs::metadata(temp)?.len();
+            anyhow::ensure!(actual > 1024, "下载的安装包文件过小或不完整");
+            std::fs::rename(temp, dest)?;
+            Ok(())
+        });
 
-    let result = result.and_then(|()| {
-        let actual = std::fs::metadata(&temp)?.len();
-        anyhow::ensure!(actual > 1024, "下载的安装包文件过小或不完整");
-        Ok(())
-    });
-    if let Err(error) = result {
-        let _ = std::fs::remove_file(&temp);
-        return Err(error);
+    if let Err(err) = result {
+        let _ = std::fs::remove_file(temp);
+        return Err(err);
     }
-    if let Err(error) = std::fs::rename(&temp, &dest) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(error.into());
+    Ok(dest.to_path_buf())
+}
+
+async fn download_installer(sink: &ProgressSink, mirror: Option<&str>) -> anyhow::Result<PathBuf> {
+    let (platform_slug, filename, mirror_asset_names) = platform_artifact()?;
+    if let Some(url) = mirror {
+        validate_mirror(url)?;
     }
-    Ok(dest)
+    let dir = crate::tools_dir()?.join(TOOL_ID);
+    std::fs::create_dir_all(&dir)?;
+    let dest = dir.join(format!("{}-{filename}", uuid::Uuid::new_v4()));
+    let temp = dest.with_extension("partial");
+
+    let clients = candidate_http_clients();
+    let mut errors = Vec::new();
+
+    // 1. User-supplied custom HTTPS mirror URL (if provided)
+    if let Some(custom_url) = mirror {
+        for (net_label, client) in &clients {
+            progress(
+                sink,
+                format!("正在从备用地址 ({net_label}) 下载 Antigravity 桌面版安装包..."),
+            );
+            match download_from_url(client, custom_url, &temp, &dest, sink).await {
+                Ok(p) => return Ok(p),
+                Err(e) => errors.push(format!("备用地址({net_label}): {e}")),
+            }
+        }
+    }
+
+    // 2. GitHub Release Mirror repository (`youbai1995/antigravity-desktop-mirror`)
+    for (net_label, client) in &clients {
+        if let Ok(mirror_url) = resolve_via_mirror_repo(client, mirror_asset_names).await {
+            progress(
+                sink,
+                format!("正在从 GitHub 镜像源 ({net_label}) 下载 Antigravity 桌面版安装包..."),
+            );
+            match download_from_url(client, &mirror_url, &temp, &dest, sink).await {
+                Ok(p) => return Ok(p),
+                Err(e) => errors.push(format!("GitHub 镜像源({net_label}): {e}")),
+            }
+        }
+    }
+
+    // 3. Google Official Hub (direct or via configured provider proxy)
+    for (net_label, client) in &clients {
+        progress(
+            sink,
+            format!("正在从 Google 官方源 ({net_label}) 下载 Antigravity 桌面版安装包..."),
+        );
+        let official_url = resolve_official_installer_url(client, platform_slug, filename).await;
+        match download_from_url(client, &official_url, &temp, &dest, sink).await {
+            Ok(p) => return Ok(p),
+            Err(e) => errors.push(format!("Google 官方源({net_label}): {e}")),
+        }
+    }
+
+    anyhow::bail!(
+        "下载失败（{}）。可填入备用 HTTPS 镜像地址重试，或导入本地已下载的安装包。",
+        errors.join("；")
+    )
 }
 
 pub(crate) fn is_agy_desktop_display_name(raw: &str) -> bool {
@@ -314,13 +470,24 @@ mod windows_impl {
         Ok(())
     }
 
-    pub async fn install(sink: ProgressSink) -> anyhow::Result<String> {
-        let installer = download_installer(&sink).await?;
-        progress(&sink, "校验 Windows 安装包签名...");
-        verify_signature(&installer)?;
-        std::process::Command::new(&installer).spawn()?;
-        progress(&sink, "已打开官方安装器，请按提示完成安装后刷新状态。");
+    pub async fn install_file(installer: &Path, sink: &ProgressSink) -> anyhow::Result<String> {
+        anyhow::ensure!(installer.is_file(), "安装包文件不存在");
+        progress(sink, "校验 Windows 安装包数字签名...");
+        verify_signature(installer)?;
+        std::process::Command::new(installer).spawn()?;
+        progress(sink, "已打开官方安装器，请按提示完成安装后刷新状态。");
         Ok("已打开官方安装器，请按提示完成安装后刷新状态。".to_string())
+    }
+
+    pub fn pick_installer() -> anyhow::Result<Option<PathBuf>> {
+        let script = "Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Google Antigravity Installer (*.exe)|*.exe'; if ($d.ShowDialog() -eq 'OK') { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; [Console]::Write($d.FileName) }";
+        let output = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()?;
+        anyhow::ensure!(output.status.success(), "无法打开文件选择器");
+        let path = String::from_utf8(output.stdout)?;
+        Ok((!path.is_empty()).then(|| PathBuf::from(path)))
     }
 
     pub fn launch() -> anyhow::Result<()> {
@@ -373,15 +540,30 @@ mod macos_impl {
         None
     }
 
-    pub async fn install(sink: ProgressSink) -> anyhow::Result<String> {
-        let installer = download_installer(&sink).await?;
-        let status = std::process::Command::new("open").arg(&installer).status()?;
+    pub async fn install_file(installer: &Path, sink: &ProgressSink) -> anyhow::Result<String> {
+        anyhow::ensure!(installer.is_file(), "安装包文件不存在");
+        let status = std::process::Command::new("open").arg(installer).status()?;
         anyhow::ensure!(status.success(), "无法打开 Antigravity 官方磁盘映像");
         progress(
-            &sink,
+            sink,
             "已打开官方磁盘映像，请将 Antigravity.app 拖入 Applications 完成安装后刷新状态。",
         );
         Ok("已打开官方磁盘映像，请将 Antigravity.app 拖入 Applications 完成安装后刷新状态。".to_string())
+    }
+
+    pub fn pick_installer() -> anyhow::Result<Option<PathBuf>> {
+        let output = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                "POSIX path of (choose file with prompt \"选择 Google Antigravity DMG\" of type {\"dmg\"})",
+            ])
+            .output()?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        Ok(Some(PathBuf::from(
+            String::from_utf8_lossy(&output.stdout).trim(),
+        )))
     }
 
     pub fn launch() -> anyhow::Result<()> {
@@ -401,7 +583,10 @@ mod unsupported_impl {
     pub fn detect() -> Option<DesktopAppInfo> {
         None
     }
-    pub async fn install(_sink: ProgressSink) -> anyhow::Result<String> {
+    pub async fn install_file(_installer: &Path, _sink: &ProgressSink) -> anyhow::Result<String> {
+        anyhow::bail!("{}", unsupported_reason().unwrap_or("当前平台不支持"))
+    }
+    pub fn pick_installer() -> anyhow::Result<Option<PathBuf>> {
         anyhow::bail!("{}", unsupported_reason().unwrap_or("当前平台不支持"))
     }
     pub fn launch() -> anyhow::Result<()> {
@@ -410,11 +595,30 @@ mod unsupported_impl {
 }
 
 #[cfg(target_os = "macos")]
-pub use macos_impl::{detect, install, launch};
+use macos_impl as platform;
 #[cfg(not(any(windows, target_os = "macos")))]
-pub use unsupported_impl::{detect, install, launch};
+use unsupported_impl as platform;
 #[cfg(windows)]
-pub use windows_impl::{detect, install, launch};
+use windows_impl as platform;
+
+pub use platform::{detect, launch};
+
+pub async fn install(sink: ProgressSink, mirror: Option<String>) -> anyhow::Result<String> {
+    let path = download_installer(
+        &sink,
+        mirror.as_deref().filter(|value| !value.trim().is_empty()),
+    )
+    .await?;
+    platform::install_file(&path, &sink).await
+}
+
+pub async fn import(sink: ProgressSink) -> anyhow::Result<String> {
+    platform_artifact()?;
+    let Some(path) = tokio::task::spawn_blocking(platform::pick_installer).await?? else {
+        return Ok("已取消导入".into());
+    };
+    platform::install_file(&path, &sink).await
+}
 
 #[cfg(test)]
 mod tests {
@@ -438,5 +642,12 @@ mod tests {
             extract_hub_url_from_html(html, "windows-x64", "Antigravity-x64.exe").as_deref(),
             Some("https://storage.googleapis.com/antigravity-public/antigravity-hub/2.40.1-99999/windows-x64/Antigravity-x64.exe")
         );
+    }
+
+    #[test]
+    fn validates_mirror_url_security() {
+        assert!(validate_mirror("https://github.com/youbai1995/antigravity-desktop-mirror/releases/download/v2.39.0/Antigravity-x64.exe").is_ok());
+        assert!(validate_mirror("http://insecure.example.com/Antigravity.exe").is_err());
+        assert!(validate_mirror("https://user:pass@example.com/Antigravity.exe").is_err());
     }
 }

@@ -1,0 +1,64 @@
+# 将本文件复制到你的镜像仓库（默认名：`youbai1995/antigravity-desktop-mirror`）的
+# `.github/workflows/sync.yml` 即可实现每 6 小时自动检测 Google Antigravity 桌面版更新，
+# 并自动将 Windows / macOS 官方签名安装包同步发布到 GitHub Releases。
+name: Sync Google Antigravity Desktop Releases
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check latest Google Antigravity Desktop build
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          HTML=$(curl -fsSL "https://antigravity.google/download")
+          WIN_URL=$(echo "$HTML" | grep -oE 'https://storage\.googleapis\.com/antigravity-public/antigravity-hub/[^"'\''<> ]+/windows-x64/Antigravity-x64\.exe' | head -n 1)
+          if [ -z "$WIN_URL" ]; then
+            echo "Could not extract Antigravity download URL" >&2
+            exit 1
+          fi
+          BUILD_ID=$(echo "$WIN_URL" | sed -E 's|.*/antigravity-hub/([^/]+)/windows-x64/.*|\1|')
+          VERSION=$(echo "$BUILD_ID" | cut -d'-' -f1)
+          TAG="v${VERSION}"
+          echo "build_id=${BUILD_ID}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release $TAG already exists, skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "New release detected: $TAG ($BUILD_ID)"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download official installers & publish GitHub Release
+        if: steps.check.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_ID: ${{ steps.check.outputs.build_id }}
+          TAG: ${{ steps.check.outputs.tag }}
+        run: |
+          set -euo pipefail
+          BASE="https://storage.googleapis.com/antigravity-public/antigravity-hub/${BUILD_ID}"
+          mkdir -p dist
+
+          curl -fL --retry 3 "${BASE}/windows-x64/Antigravity-x64.exe" -o "dist/Antigravity-x64.exe"
+          curl -fL --retry 3 "${BASE}/windows-arm/Antigravity-arm64.exe" -o "dist/Antigravity-arm64.exe" || true
+          curl -fL --retry 3 "${BASE}/darwin-arm/Antigravity.dmg" -o "dist/Antigravity-darwin-arm64.dmg"
+          curl -fL --retry 3 "${BASE}/darwin-x64/Antigravity.dmg" -o "dist/Antigravity-darwin-x64.dmg"
+
+          gh release create "$TAG" dist/* \
+            --repo "${{ github.repository }}" \
+            --title "Google Antigravity Desktop ${TAG}" \
+            --notes "Mirrored from official Google Antigravity Hub build \`${BUILD_ID}\`."

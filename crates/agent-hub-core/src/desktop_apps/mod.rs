@@ -126,8 +126,17 @@ pub fn detect_antigravity_desktop() -> Option<DesktopAppInfo> {
     cached_detect(antigravity_cache(), antigravity_desktop::detect)
 }
 
-pub async fn install_antigravity_desktop(sink: ProgressSink) -> anyhow::Result<String> {
-    let res = antigravity_desktop::install(sink).await;
+pub async fn install_antigravity_desktop(
+    sink: ProgressSink,
+    mirror: Option<String>,
+) -> anyhow::Result<String> {
+    let res = antigravity_desktop::install(sink, mirror).await;
+    invalidate_cache(antigravity_cache());
+    res
+}
+
+pub async fn import_antigravity_desktop(sink: ProgressSink) -> anyhow::Result<String> {
+    let res = antigravity_desktop::import(sink).await;
     invalidate_cache(antigravity_cache());
     res
 }

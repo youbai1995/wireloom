@@ -72,6 +72,11 @@ pub fn sync_json_mcp_removing(
         .iter()
         .filter(|s| s.targets.get(tool_id).copied().unwrap_or(false))
     {
+        // Antigravity (`agy`) supports stdio and Streamable HTTP (`http`),
+        // and rejects `sse` entries in `mcp_config.json`.
+        if tool_id == "antigravity" && s.transport == McpTransport::Sse {
+            continue;
+        }
         mcp.insert(s.name.clone(), json_entry(s));
     }
 

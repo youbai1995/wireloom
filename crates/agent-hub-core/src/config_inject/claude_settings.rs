@@ -9,9 +9,11 @@ fn is_our_model_picker(picker: &Value) -> bool {
     };
     !options.is_empty()
         && options.iter().all(|row| {
-            row.get("description")
-                .and_then(Value::as_str)
-                .is_some_and(|d| d.contains("via Agent Hub") || d.contains("via magpie"))
+            row.get("description").and_then(Value::as_str).is_some_and(|d| {
+                d.contains("via WireLoom")
+                    || d.contains("via Agent Hub")
+                    || d.contains("via magpie")
+            })
         })
 }
 
@@ -45,8 +47,8 @@ fn build_model_picker(provider: &ProviderConfig) -> Option<Value> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(name) => format!("{name} · via Agent Hub"),
-        None => "via Agent Hub".to_string(),
+        Some(name) => format!("{name} · via WireLoom"),
+        None => "via WireLoom".to_string(),
     };
 
     let options: Vec<Value> = all_models

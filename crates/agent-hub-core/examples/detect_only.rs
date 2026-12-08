@@ -16,4 +16,8 @@ fn main() {
             None => println!("{}: not found", tool.display_name()),
         }
     }
+    println!(
+        "Antigravity Desktop: {:?}",
+        agent_hub_core::desktop_apps::detect_antigravity_desktop()
+    );
 }

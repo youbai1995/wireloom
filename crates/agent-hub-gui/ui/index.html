@@ -360,8 +360,7 @@
       }
       .tool.uninstalled .glyph,
       .app-item.uninstalled .glyph {
-        filter: grayscale(1);
-        opacity: 0.65;
+        opacity: 0.92;
       }
       .tag.uninstalled-tag {
         background: var(--rule);
@@ -1527,14 +1526,16 @@
     </style>
   </head>
   <body>
-    <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+    <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none" aria-hidden="true">
       <defs>
         <symbol id="g-claude-code" viewBox="0 0 48 48"><rect width="48" height="48" rx="11" fill="#D97757"/><g transform="translate(11 11) scale(1.0833)"><path fill="#FFFFFF" d="m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z"/></g><rect x="29" y="31" width="17" height="14" rx="4" fill="#1A2130" stroke="#fff" stroke-width="1.5"/><path d="M32.5 35l2.5 2.2-2.5 2.2M37 40h4" stroke="#fff" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></symbol>
         <symbol id="g-codex" viewBox="0 0 48 48"><rect width="48" height="48" rx="11" fill="#000000"/><g transform="translate(11 11) scale(1.0833)"><path fill="#FFFFFF" d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"/></g><rect x="29" y="31" width="17" height="14" rx="4" fill="#1A2130" stroke="#fff" stroke-width="1.5"/><path d="M32.5 35l2.5 2.2-2.5 2.2M37 40h4" stroke="#fff" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></symbol>
         <symbol id="g-claude-desktop" viewBox="0 0 48 48"><rect width="48" height="48" rx="11" fill="#F5F0E8"/><rect x=".5" y=".5" width="47" height="47" rx="10.5" fill="none" stroke="#E6DFD2"/><g transform="translate(11 11) scale(1.0833)"><path fill="#D97757" d="m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z"/></g></symbol>
         <symbol id="g-codex-desktop" viewBox="0 0 48 48"><rect width="48" height="48" rx="11" fill="#FFFFFF"/><rect x=".5" y=".5" width="47" height="47" rx="10.5" fill="none" stroke="#E2E2E2"/><g transform="translate(11 11) scale(1.0833)"><path fill="#000000" d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"/></g></symbol>
         <symbol id="g-deepseek" viewBox="0 0 48 48"><rect width="48" height="48" rx="11" fill="#4D6BFE"/><g transform="translate(11 11) scale(1.0833)"><path fill="#FFFFFF" d="M23.748 4.651c-.254-.124-.364.113-.512.233-.051.04-.094.09-.137.137-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.155-.708-.311-.955-.65-.172-.24-.219-.509-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.840.027 1.436.633 2.58 1.838 3.393.137.094.172.187.129.323-.082.28-.18.553-.266.833-.055.179-.137.218-.328.14a5.5 5.5 0 0 1-1.737-1.179c-.857-.828-1.631-1.743-2.597-2.46a12 12 0 0 0-.689-.47c-.985-.957.13-1.743.387-1.836.27-.098.094-.433-.778-.428-.872.003-1.67.295-2.687.685a3 3 0 0 1-.465.136 9.6 9.6 0 0 0-2.883-.101c-1.885.21-3.39 1.1-4.497 2.622C.082 8.776-.231 10.854.152 13.020c.403 2.284 1.568 4.175 3.36 5.653 1.857 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.132-.284 4.994-1.86.47.234.962.328 1.78.398.629.058 1.235-.031 1.705-.129.735-.155.684-.836.418-.961-2.155-1.004-1.682-.595-2.112-.926 1.095-1.295 2.768-3.598 3.284-6.733.05-.346.115-.834.108-1.114-.004-.171.035-.238.23-.257a4.2 4.2 0 0 0 1.545-.475c1.397-.763 1.960-2.016 2.093-3.517.02-.23-.004-.467-.247-.588M11.58 18.168c-2.088-1.642-3.101-2.183-3.520-2.160-.39.024-.32.472-.234.763.09.288.207.487.371.74.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.168-1.361-.801-2.5-1.86-3.301-3.306-.775-1.393-1.225-2.888-1.299-4.482-.02-.385.094-.522.477-.592a4.7 4.7 0 0 1 1.53-.038c2.131.311 3.946 1.264 5.467 2.774.868.86 1.525 1.887 2.202 2.89.72 1.066 1.494 2.082 2.48 2.915.348.291.626.513.892.677-.802.09-2.140.109-3.055-.615zm1.001-6.44a.306.306 0 0 1 .415-.287.3.3 0 0 1 .113.074.3.3 0 0 1 .086.214c0 .17-.136.307-.308.307a.303.303 0 0 1-.306-.307m3.11 1.596c-.2.081-.4.151-.591.16a1.25 1.25 0 0 1-.798-.254c-.274-.23-.47-.358-.551-.758a1.7 1.7 0 0 1 .015-.588c.07-.327-.007-.537-.238-.727-.188-.156-.426-.199-.689-.199a.6.6 0 0 1-.254-.078.253.253 0 0 1-.114-.358 1 1 0 0 1 .192-.21c.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.392.451.462.576.685.915.176.264.336.536.446.848.066.194-.02.353-.25.45"/></g></symbol>
-        <symbol id="g-gemini-cli" viewBox="0 0 48 48"><defs><linearGradient id="gg-bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#4285F4"/><stop offset="100%" stop-color="#7B61FF"/></linearGradient></defs><rect width="48" height="48" rx="11" fill="url(#gg-bg)"/><path fill="#FFFFFF" d="M24 10c1.4 7.8 6.2 12.6 14 14-7.8 1.4-12.6 6.2-14 14-1.4-7.8-6.2-12.6-14-14 7.8-1.4 12.6-6.2 14-14Z"/><rect x="29" y="31" width="17" height="14" rx="4" fill="#1A2130" stroke="#fff" stroke-width="1.5"/><path d="M32.5 35l2.5 2.2-2.5 2.2M37 40h4" stroke="#fff" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+        <symbol id="g-gemini-cli" viewBox="0 0 48 48"><rect width="48" height="48" rx="11" fill="#FFFFFF"/><rect x=".5" y=".5" width="47" height="47" rx="10.5" fill="none" stroke="#E2E2E2"/><image href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZD0iTTIwLjYxNiAxMC44MzVhMTQuMTQ3IDE0LjE0NyAwIDAxLTQuNDUtMy4wMDEgMTQuMTExIDE0LjExMSAwIDAxLTMuNjc4LTYuNDUyLjUwMy41MDMgMCAwMC0uOTc1IDAgMTQuMTM0IDE0LjEzNCAwIDAxLTMuNjc5IDYuNDUyIDE0LjE1NSAxNC4xNTUgMCAwMS00LjQ1IDMuMDAxYy0uNjUuMjgtMS4zMTguNTA1LTIuMDAyLjY3OGEuNTAyLjUwMiAwIDAwMCAuOTc1Yy42ODQuMTcyIDEuMzUuMzk3IDIuMDAyLjY3N2ExNC4xNDcgMTQuMTQ3IDAgMDE0LjQ1IDMuMDAxIDE0LjExMiAxNC4xMTIgMCAwMTMuNjc5IDYuNDUzLjUwMi41MDIgMCAwMC45NzUgMGMuMTcyLS42ODUuMzk3LTEuMzUxLjY3Ny0yLjAwM2ExNC4xNDUgMTQuMTQ1IDAgMDEzLjAwMS00LjQ1IDE0LjExMyAxNC4xMTMgMCAwMTYuNDUzLTMuNjc4LjUwMy41MDMgMCAwMDAtLjk3NSAxMy4yNDUgMTMuMjQ1IDAgMDEtMi4wMDMtLjY3OHoiIGZpbGw9IiMzMTg2RkYiLz48cGF0aCBkPSJNMjAuNjE2IDEwLjgzNWExNC4xNDcgMTQuMTQ3IDAgMDEtNC40NS0zLjAwMSAxNC4xMTEgMTQuMTExIDAgMDEtMy42NzgtNi40NTIuNTAzLjUwMyAwIDAwLS45NzUgMCAxNC4xMzQgMTQuMTM0IDAgMDEtMy42NzkgNi40NTIgMTQuMTU1IDE0LjE1NSAwIDAxLTQuNDUgMy4wMDFjLS42NS4yOC0xLjMxOC41MDUtMi4wMDIuNjc4YS41MDIuNTAyIDAgMDAwIC45NzVjLjY4NC4xNzIgMS4zNS4zOTcgMi4wMDIuNjc3YTE0LjE0NyAxNC4xNDcgMCAwMTQuNDUgMy4wMDEgMTQuMTEyIDE0LjExMiAwIDAxMy42NzkgNi40NTMuNTAyLjUwMiAwIDAwLjk3NSAwYy4xNzItLjY4NS4zOTctMS4zNTEuNjc3LTIuMDAzYTE0LjE0NSAxNC4xNDUgMCAwMTMuMDAxLTQuNDUgMTQuMTEzIDE0LjExMyAwIDAxNi40NTMtMy42NzguNTAzLjUwMyAwIDAwMC0uOTc1IDEzLjI0NSAxMy4yNDUgMCAwMS0yLjAwMy0uNjc4eiIgZmlsbD0idXJsKCNnMCkiLz48cGF0aCBkPSJNMjAuNjE2IDEwLjgzNWExNC4xNDcgMTQuMTQ3IDAgMDEtNC40NS0zLjAwMSAxNC4xMTEgMTQuMTExIDAgMDEtMy42NzgtNi40NTIuNTAzLjUwMyAwIDAwLS45NzUgMCAxNC4xMzQgMTQuMTM0IDAgMDEtMy42NzkgNi40NTIgMTQuMTU1IDE0LjE1NSAwIDAxLTQuNDUgMy4wMDFjLS42NS4yOC0xLjMxOC41MDUtMi4wMDIuNjc4YS41MDIuNTAyIDAgMDAwIC45NzVjLjY4NC4xNzIgMS4zNS4zOTcgMi4wMDIuNjc3YTE0LjE0NyAxNC4xNDcgMCAwMTQuNDUgMy4wMDEgMTQuMTEyIDE0LjExMiAwIDAxMy42NzkgNi40NTMuNTAyLjUwMiAwIDAwLjk3NSAwYy4xNzItLjY4NS4zOTctMS4zNTEuNjc3LTIuMDAzYTE0LjE0NSAxNC4xNDUgMCAwMTMuMDAxLTQuNDUgMTQuMTEzIDE0LjExMyAwIDAxNi40NTMtMy42NzguNTAzLjUwMyAwIDAwMC0uOTc1IDEzLjI0NSAxMy4yNDUgMCAwMS0yLjAwMy0uNjc4eiIgZmlsbD0idXJsKCNnMSkiLz48cGF0aCBkPSJNMjAuNjE2IDEwLjgzNWExNC4xNDcgMTQuMTQ3IDAgMDEtNC40NS0zLjAwMSAxNC4xMTEgMTQuMTExIDAgMDEtMy42NzgtNi40NTIuNTAzLjUwMyAwIDAwLS45NzUgMCAxNC4xMzQgMTQuMTM0IDAgMDEtMy42NzkgNi40NTIgMTQuMTU1IDE0LjE1NSAwIDAxLTQuNDUgMy4wMDFjLS42NS4yOC0xLjMxOC41MDUtMi4wMDIuNjc4YS41MDIuNTAyIDAgMDAwIC45NzVjLjY4NC4xNzIgMS4zNS4zOTcgMi4wMDIuNjc3YTE0LjE0NyAxNC4xNDcgMCAwMTQuNDUgMy4wMDEgMTQuMTEyIDE0LjExMiAwIDAxMy42NzkgNi40NTMuNTAyLjUwMiAwIDAwLjk3NSAwYy4xNzItLjY4NS4zOTctMS4zNTEuNjc3LTIuMDAzYTE0LjE0NSAxNC4xNDUgMCAwMTMuMDAxLTQuNDUgMTQuMTEzIDE0LjExMyAwIDAxNi40NTMtMy42NzguNTAzLjUwMyAwIDAwMC0uOTc1IDEzLjI0NSAxMy4yNDUgMCAwMS0yLjAwMy0uNjc4eiIgZmlsbD0idXJsKCNnMikiLz48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImcwIiB4MT0iNyIgeTE9IjE1LjUiIHgyPSIxMSIgeTI9IjEyIiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+PHN0b3Agc3RvcC1jb2xvcj0iIzA4Qjk2MiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzA4Qjk2MiIgc3RvcC1vcGFjaXR5PSIwIi8+PC9saW5lYXJHcmFkaWVudD48bGluZWFyR3JhZGllbnQgaWQ9ImcxIiB4MT0iOCIgeTE9IjUuNSIgeDI9IjExLjUiIHkyPSIxMSIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPjxzdG9wIHN0b3AtY29sb3I9IiNGOTQ1NDMiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNGOTQ1NDMiIHN0b3Atb3BhY2l0eT0iMCIvPjwvbGluZWFyR3JhZGllbnQ+PGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjMuNSIgeTE9IjEzLjUiIHgyPSIxNy41IiB5Mj0iMTIiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj48c3RvcCBzdG9wLWNvbG9yPSIjRkFCQzEyIi8+PHN0b3Agb2Zmc2V0PSIuNDYiIHN0b3AtY29sb3I9IiNGQUJDMTIiIHN0b3Atb3BhY2l0eT0iMCIvPjwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPjwvc3ZnPg==" x="11" y="11" width="26" height="26"/><rect x="29" y="31" width="17" height="14" rx="4" fill="#1A2130" stroke="#fff" stroke-width="1.5"/><path d="M32.5 35l2.5 2.2-2.5 2.2M37 40h4" stroke="#fff" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+        <symbol id="g-antigravity" viewBox="0 0 48 48"><rect width="48" height="48" rx="11" fill="#FFFFFF"/><rect x=".5" y=".5" width="47" height="47" rx="10.5" fill="none" stroke="#E2E2E2"/><image href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PG1hc2sgaWQ9Im0iIG1hc2tVbml0cz0idXNlclNwYWNlT25Vc2UiIHg9IjAiIHk9IjEiIHdpZHRoPSIyNCIgaGVpZ2h0PSIyMyI+PHBhdGggZD0iTTIxLjc1MSAyMi42MDdjMS4zNCAxLjAwNSAzLjM1LjMzNSAxLjUwOC0xLjUwOEMxNy43MyAxNS43NCAxOC45MDQgMSAxMi4wMzcgMSA1LjE3IDEgNi4zNDIgMTUuNzQuODE1IDIxLjFjLTIuMDEgMi4wMDkuMTY3IDIuNTExIDEuNTA3IDEuNTA2IDUuMTkyLTMuNTE3IDQuODU3LTkuNzE0IDkuNzE1LTkuNzE0IDQuODU3IDAgNC41MjIgNi4xOTcgOS43MTQgOS43MTV6IiBmaWxsPSIjZmZmIi8+PC9tYXNrPjxnIG1hc2s9InVybCgjbSkiPjxnIGZpbHRlcj0idXJsKCNmMSkiPjxwYXRoIGQ9Ik0tMS4wMTgtMy45OTJjLS40MDggMy41OTEgMi42ODYgNi44OSA2LjkxIDcuMzcgNC4yMjUuNDggNy45OC0yLjA0MyA4LjM4Ny01LjYzMy40MDgtMy41OS0yLjY4Ni02Ljg5LTYuOTEtNy4zNy00LjIyNS0uNDc5LTcuOTggMi4wNDMtOC4zODcgNS42MzN6IiBmaWxsPSIjRkZFNDMyIi8+PC9nPjxnIGZpbHRlcj0idXJsKCNmMikiPjxwYXRoIGQ9Ik0xNS4yNjkgNy43NDdjMS4wNTggNC41NTcgNS42OTEgNy4zNzQgMTAuMzQ4IDYuMjkzIDQuNjU3LTEuMDgyIDcuNTc1LTUuNjUzIDYuNTE2LTEwLjIxLTEuMDU4LTQuNTU2LTUuNjkxLTcuMzc0LTEwLjM0OC02LjI5Mi00LjY1NyAxLjA4Mi03LjU3NSA1LjY1My02LjUxNiAxMC4yMXoiIGZpbGw9IiNGQzQxM0QiLz48L2c+PGcgZmlsdGVyPSJ1cmwoI2YzKSI+PHBhdGggZD0iTS0xMi40NDMgMTAuODA0YzEuMzM4IDQuNzAzIDcuMzYgNy4xMSAxMy40NTMgNS4zNzggNi4wOTItMS43MzMgOS45NDctNi45NSA4LjYxLTExLjY1MkM4LjI4Mi0uMTczIDIuMjYtMi41OC0zLjgzMy0uODQ4LTkuOTI1Ljg4NC0xMy43OCA2LjEtMTIuNDQzIDEwLjgwNHoiIGZpbGw9IiMwMEI5NUMiLz48L2c+PGcgZmlsdGVyPSJ1cmwoI2Y0KSI+PHBhdGggZD0iTS0xMi40NDMgMTAuODA0YzEuMzM4IDQuNzAzIDcuMzYgNy4xMSAxMy40NTMgNS4zNzggNi4wOTItMS43MzMgOS45NDctNi45NSA4LjYxLTExLjY1MkM4LjI4Mi0uMTczIDIuMjYtMi41OC0zLjgzMy0uODQ4LTkuOTI1Ljg4NC0xMy43OCA2LjEtMTIuNDQzIDEwLjgwNHoiIGZpbGw9IiMwMEI5NUMiLz48L2c+PGcgZmlsdGVyPSJ1cmwoI2Y1KSI+PHBhdGggZD0iTS03LjYwOCAxNC43MDNjMy4zNTIgMy40MjQgOS4xMjYgMy4yMDggMTIuODk2LS40ODMgMy43Ny0zLjY5IDQuMTA4LTkuNDU5Ljc1Ni0xMi44ODNDMi42OS0yLjA4Ny0zLjA4My0xLjg3MS02Ljg1MyAxLjgyYy0zLjc3IDMuNjktNC4xMDggOS40NTgtLjc1NSAxMi44ODN6IiBmaWxsPSIjMDBCOTVDIi8+PC9nPjxnIGZpbHRlcj0idXJsKCNmNikiPjxwYXRoIGQ9Ik05LjkzMiAyNy42MTdjMS4wNCA0LjQ4MiA1LjM4NCA3LjMwMyA5LjcgNi4zIDQuMzE2LTEuMDAyIDYuOTcxLTUuNDQ4IDUuOTMtOS45My0xLjA0LTQuNDgzLTUuMzg0LTcuMzA0LTkuNy02LjMwMS00LjMxNiAxLjAwMi02Ljk3MSA1LjQ0OC01LjkzIDkuOTN6IiBmaWxsPSIjMzE4NkZGIi8+PC9nPjxnIGZpbHRlcj0idXJsKCNmNykiPjxwYXRoIGQ9Ik0yLjU3Mi04LjE4NUMuMzkyLTMuMzI5IDIuNzc4IDIuNDcyIDcuOSA0Ljc3MWM1LjEyMiAyLjMgMTEuMDQyLjIyNyAxMy4yMjItNC42MyAyLjE4LTQuODU1LS4yMDUtMTAuNjU2LTUuMzI3LTEyLjk1NS01LjEyMi0yLjMtMTEuMDQyLS4yMjctMTMuMjIyIDQuNjN6IiBmaWxsPSIjRkJCQzA0Ii8+PC9nPjxnIGZpbHRlcj0idXJsKCNmOCkiPjxwYXRoIGQ9Ik0tMy4yNjcgMzguNjg2Yy01LjI3Ny0yLjA3MiAzLjc0Mi0xOS4xMTcgNS45ODQtMjQuODMgMi4yNDMtNS43MTIgOC4zNC04LjY2NCAxMy42MTYtNi41OTIgNS4yNzggMi4wNzEgMTEuNTMzIDEzLjQ4MiA5LjI5IDE5LjE5NS0yLjI0MiA1LjcxMy0yMy42MTMgMTQuMjk4LTI4Ljg5IDEyLjIyN3oiIGZpbGw9IiMzMTg2RkYiLz48L2c+PGcgZmlsdGVyPSJ1cmwoI2Y5KSI+PHBhdGggZD0iTTI4LjcxIDE3LjQ3MWMtMS40MTMgMS42NDktNS4xLjgwOC04LjIzNi0xLjg3OC0zLjEzNS0yLjY4Ny00LjUzMS02LjIwMS0zLjExOC03Ljg1IDEuNDEyLTEuNjQ5IDUuMS0uODA4IDguMjM1IDEuODc4czQuNTMyIDYuMiAzLjExOSA3Ljg1eiIgZmlsbD0iIzc0OUJGRiIvPjwvZz48ZyBmaWx0ZXI9InVybCgjZjEwKSI+PHBhdGggZD0iTTE4LjE2MyA5LjA3N2M1LjgxIDMuOTMgMTIuNTAyIDQuMTkgMTQuOTQ2LjU3NyAyLjQ0My0zLjYxMi0uMjg3LTkuNzI3LTYuMDk4LTEzLjY1OC01LjgxLTMuOTMxLTEyLjUwMi00LjE5LTE0Ljk0Ni0uNTc3LTIuNDQzIDMuNjEyLjI4NyA5LjcyNyA2LjA5OCAxMy42NTh6IiBmaWxsPSIjRkM0MTNEIi8+PC9nPjxnIGZpbHRlcj0idXJsKCNmMTEpIj48cGF0aCBkPSJNLS45MTUgMi42ODRjLTEuNDQgMy40NzMtLjk3IDYuOTY3IDEuMDUgNy44MDQgMi4wMi44MzcgNC44MjQtMS4zIDYuMjY0LTQuNzcyIDEuNDQtMy40NzMuOTctNi45NjctMS4wNS03LjgwNC0yLjAyLS44MzctNC44MjQgMS4zLTYuMjY0IDQuNzcyeiIgZmlsbD0iI0ZGRUU0OCIvPjwvZz48L2c+PGRlZnM+PGZpbHRlciBpZD0iZjEiIHg9Ii0zLjI4OCIgeT0iLTExLjkxNyIgd2lkdGg9IjE5LjgzOCIgaGVpZ2h0PSIxNy41ODciIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIj48ZmVHYXVzc2lhbkJsdXIgc3RkRGV2aWF0aW9uPSIxLjExNyIvPjwvZmlsdGVyPjxmaWx0ZXIgaWQ9ImYyIiB4PSI0LjI1MSIgeT0iLTEzLjQ5MyIgd2lkdGg9IjM4LjkiIGhlaWdodD0iMzguNTY1IiBmaWx0ZXJVbml0cz0idXNlclNwYWNlT25Vc2UiIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiI+PGZlR2F1c3NpYW5CbHVyIHN0ZERldmlhdGlvbj0iNS40Ii8+PC9maWx0ZXI+PGZpbHRlciBpZD0iZjMiIHg9Ii0yMS44ODkiIHk9Ii0xMC41OTIiIHdpZHRoPSI0MC45NTUiIGhlaWdodD0iMzYuNTE3IiBmaWx0ZXJVbml0cz0idXNlclNwYWNlT25Vc2UiIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiI+PGZlR2F1c3NpYW5CbHVyIHN0ZERldmlhdGlvbj0iNC41OTEiLz48L2ZpbHRlcj48ZmlsdGVyIGlkPSJmNCIgeD0iLTIxLjg4OSIgeT0iLTEwLjU5MiIgd2lkdGg9IjQwLjk1NSIgaGVpZ2h0PSIzNi41MTciIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIj48ZmVHYXVzc2lhbkJsdXIgc3RkRGV2aWF0aW9uPSI0LjU5MSIvPjwvZmlsdGVyPjxmaWx0ZXIgaWQ9ImY1IiB4PSItMTkuMDk5IiB5PSItMTAuMjc4IiB3aWR0aD0iMzYuNjMyIiBoZWlnaHQ9IjM2LjU5NSIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiPjxmZUdhdXNzaWFuQmx1ciBzdGREZXZpYXRpb249IjQuNTkxIi8+PC9maWx0ZXI+PGZpbHRlciBpZD0iZjYiIHg9Ii45ODEiIHk9IjguNzU4IiB3aWR0aD0iMzMuNTMzIiBoZWlnaHQ9IjM0LjA4NyIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiPjxmZUdhdXNzaWFuQmx1ciBzdGREZXZpYXRpb249IjQuMzYzIi8+PC9maWx0ZXI+PGZpbHRlciBpZD0iZjciIHg9Ii02LjE0MyIgeT0iLTIxLjY1OSIgd2lkdGg9IjM1Ljk3OCIgaGVpZ2h0PSIzNS4yNzYiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIj48ZmVHYXVzc2lhbkJsdXIgc3RkRGV2aWF0aW9uPSIzLjk1NCIvPjwvZmlsdGVyPjxmaWx0ZXIgaWQ9ImY4IiB4PSItMTEuOTYiIHk9Ii0uNDYiIHdpZHRoPSI0NS4xMTQiIGhlaWdodD0iNDYuNTIzIiBmaWx0ZXJVbml0cz0idXNlclNwYWNlT25Vc2UiIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiI+PGZlR2F1c3NpYW5CbHVyIHN0ZERldmlhdGlvbj0iMy41MzEiLz48L2ZpbHRlcj48ZmlsdGVyIGlkPSJmOSIgeD0iMTAuNDg1IiB5PSIuNTgiIHdpZHRoPSIyNS4wOTQiIGhlaWdodD0iMjQuMDU0IiBmaWx0ZXJVbml0cz0idXNlclNwYWNlT25Vc2UiIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiI+PGZlR2F1c3NpYW5CbHVyIHN0ZERldmlhdGlvbj0iMy4xNTkiLz48L2ZpbHRlcj48ZmlsdGVyIGlkPSJmMTAiIHg9IjUuODMzIiB5PSItMTIuNDY3IiB3aWR0aD0iMzMuNTA4IiBoZWlnaHQ9IjMwLjAwNyIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiPjxmZUdhdXNzaWFuQmx1ciBzdGREZXZpYXRpb249IjIuNjY5Ii8+PC9maWx0ZXI+PGZpbHRlciBpZD0iZjExIiB4PSItOC4zNTUiIHk9Ii04Ljg3NiIgd2lkdGg9IjIyLjE5NCIgaGVpZ2h0PSIyNi4xNTEiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIj48ZmVHYXVzc2lhbkJsdXIgc3RkRGV2aWF0aW9uPSIzLjMwMyIvPjwvZmlsdGVyPjwvZGVmcz48L3N2Zz4=" x="11" y="11" width="26" height="26"/><rect x="29" y="31" width="17" height="14" rx="4" fill="#1A2130" stroke="#fff" stroke-width="1.5"/><path d="M32.5 35l2.5 2.2-2.5 2.2M37 40h4" stroke="#fff" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+        <symbol id="g-antigravity-desktop" viewBox="0 0 48 48"><rect width="48" height="48" rx="11" fill="#FFFFFF"/><rect x=".5" y=".5" width="47" height="47" rx="10.5" fill="none" stroke="#E2E2E2"/><image href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PG1hc2sgaWQ9Im0iIG1hc2tVbml0cz0idXNlclNwYWNlT25Vc2UiIHg9IjAiIHk9IjEiIHdpZHRoPSIyNCIgaGVpZ2h0PSIyMyI+PHBhdGggZD0iTTIxLjc1MSAyMi42MDdjMS4zNCAxLjAwNSAzLjM1LjMzNSAxLjUwOC0xLjUwOEMxNy43MyAxNS43NCAxOC45MDQgMSAxMi4wMzcgMSA1LjE3IDEgNi4zNDIgMTUuNzQuODE1IDIxLjFjLTIuMDEgMi4wMDkuMTY3IDIuNTExIDEuNTA3IDEuNTA2IDUuMTkyLTMuNTE3IDQuODU3LTkuNzE0IDkuNzE1LTkuNzE0IDQuODU3IDAgNC41MjIgNi4xOTcgOS43MTQgOS43MTV6IiBmaWxsPSIjZmZmIi8+PC9tYXNrPjxnIG1hc2s9InVybCgjbSkiPjxnIGZpbHRlcj0idXJsKCNmMSkiPjxwYXRoIGQ9Ik0tMS4wMTgtMy45OTJjLS40MDggMy41OTEgMi42ODYgNi44OSA2LjkxIDcuMzcgNC4yMjUuNDggNy45OC0yLjA0MyA4LjM4Ny01LjYzMy40MDgtMy41OS0yLjY4Ni02Ljg5LTYuOTEtNy4zNy00LjIyNS0uNDc5LTcuOTggMi4wNDMtOC4zODcgNS42MzN6IiBmaWxsPSIjRkZFNDMyIi8+PC9nPjxnIGZpbHRlcj0idXJsKCNmMikiPjxwYXRoIGQ9Ik0xNS4yNjkgNy43NDdjMS4wNTggNC41NTcgNS42OTEgNy4zNzQgMTAuMzQ4IDYuMjkzIDQuNjU3LTEuMDgyIDcuNTc1LTUuNjUzIDYuNTE2LTEwLjIxLTEuMDU4LTQuNTU2LTUuNjkxLTcuMzc0LTEwLjM0OC02LjI5Mi00LjY1NyAxLjA4Mi03LjU3NSA1LjY1My02LjUxNiAxMC4yMXoiIGZpbGw9IiNGQzQxM0QiLz48L2c+PGcgZmlsdGVyPSJ1cmwoI2YzKSI+PHBhdGggZD0iTS0xMi40NDMgMTAuODA0YzEuMzM4IDQuNzAzIDcuMzYgNy4xMSAxMy40NTMgNS4zNzggNi4wOTItMS43MzMgOS45NDctNi45NSA4LjYxLTExLjY1MkM4LjI4Mi0uMTczIDIuMjYtMi41OC0zLjgzMy0uODQ4LTkuOTI1Ljg4NC0xMy43OCA2LjEtMTIuNDQzIDEwLjgwNHoiIGZpbGw9IiMwMEI5NUMiLz48L2c+PGcgZmlsdGVyPSJ1cmwoI2Y0KSI+PHBhdGggZD0iTS0xMi40NDMgMTAuODA0YzEuMzM4IDQuNzAzIDcuMzYgNy4xMSAxMy40NTMgNS4zNzggNi4wOTItMS43MzMgOS45NDctNi45NSA4LjYxLTExLjY1MkM4LjI4Mi0uMTczIDIuMjYtMi41OC0zLjgzMy0uODQ4LTkuOTI1Ljg4NC0xMy43OCA2LjEtMTIuNDQzIDEwLjgwNHoiIGZpbGw9IiMwMEI5NUMiLz48L2c+PGcgZmlsdGVyPSJ1cmwoI2Y1KSI+PHBhdGggZD0iTS03LjYwOCAxNC43MDNjMy4zNTIgMy40MjQgOS4xMjYgMy4yMDggMTIuODk2LS40ODMgMy43Ny0zLjY5IDQuMTA4LTkuNDU5Ljc1Ni0xMi44ODNDMi42OS0yLjA4Ny0zLjA4My0xLjg3MS02Ljg1MyAxLjgyYy0zLjc3IDMuNjktNC4xMDggOS40NTgtLjc1NSAxMi44ODN6IiBmaWxsPSIjMDBCOTVDIi8+PC9nPjxnIGZpbHRlcj0idXJsKCNmNikiPjxwYXRoIGQ9Ik05LjkzMiAyNy42MTdjMS4wNCA0LjQ4MiA1LjM4NCA3LjMwMyA5LjcgNi4zIDQuMzE2LTEuMDAyIDYuOTcxLTUuNDQ4IDUuOTMtOS45My0xLjA0LTQuNDgzLTUuMzg0LTcuMzA0LTkuNy02LjMwMS00LjMxNiAxLjAwMi02Ljk3MSA1LjQ0OC01LjkzIDkuOTN6IiBmaWxsPSIjMzE4NkZGIi8+PC9nPjxnIGZpbHRlcj0idXJsKCNmNykiPjxwYXRoIGQ9Ik0yLjU3Mi04LjE4NUMuMzkyLTMuMzI5IDIuNzc4IDIuNDcyIDcuOSA0Ljc3MWM1LjEyMiAyLjMgMTEuMDQyLjIyNyAxMy4yMjItNC42MyAyLjE4LTQuODU1LS4yMDUtMTAuNjU2LTUuMzI3LTEyLjk1NS01LjEyMi0yLjMtMTEuMDQyLS4yMjctMTMuMjIyIDQuNjN6IiBmaWxsPSIjRkJCQzA0Ii8+PC9nPjxnIGZpbHRlcj0idXJsKCNmOCkiPjxwYXRoIGQ9Ik0tMy4yNjcgMzguNjg2Yy01LjI3Ny0yLjA3MiAzLjc0Mi0xOS4xMTcgNS45ODQtMjQuODMgMi4yNDMtNS43MTIgOC4zNC04LjY2NCAxMy42MTYtNi41OTIgNS4yNzggMi4wNzEgMTEuNTMzIDEzLjQ4MiA5LjI5IDE5LjE5NS0yLjI0MiA1LjcxMy0yMy42MTMgMTQuMjk4LTI4Ljg5IDEyLjIyN3oiIGZpbGw9IiMzMTg2RkYiLz48L2c+PGcgZmlsdGVyPSJ1cmwoI2Y5KSI+PHBhdGggZD0iTTI4LjcxIDE3LjQ3MWMtMS40MTMgMS42NDktNS4xLjgwOC04LjIzNi0xLjg3OC0zLjEzNS0yLjY4Ny00LjUzMS02LjIwMS0zLjExOC03Ljg1IDEuNDEyLTEuNjQ5IDUuMS0uODA4IDguMjM1IDEuODc4czQuNTMyIDYuMiAzLjExOSA3Ljg1eiIgZmlsbD0iIzc0OUJGRiIvPjwvZz48ZyBmaWx0ZXI9InVybCgjZjEwKSI+PHBhdGggZD0iTTE4LjE2MyA5LjA3N2M1LjgxIDMuOTMgMTIuNTAyIDQuMTkgMTQuOTQ2LjU3NyAyLjQ0My0zLjYxMi0uMjg3LTkuNzI3LTYuMDk4LTEzLjY1OC01LjgxLTMuOTMxLTEyLjUwMi00LjE5LTE0Ljk0Ni0uNTc3LTIuNDQzIDMuNjEyLjI4NyA5LjcyNyA2LjA5OCAxMy42NTh6IiBmaWxsPSIjRkM0MTNEIi8+PC9nPjxnIGZpbHRlcj0idXJsKCNmMTEpIj48cGF0aCBkPSJNLS45MTUgMi42ODRjLTEuNDQgMy40NzMtLjk3IDYuOTY3IDEuMDUgNy44MDQgMi4wMi44MzcgNC44MjQtMS4zIDYuMjY0LTQuNzcyIDEuNDQtMy40NzMuOTctNi45NjctMS4wNS03LjgwNC0yLjAyLS44MzctNC44MjQgMS4zLTYuMjY0IDQuNzcyeiIgZmlsbD0iI0ZGRUU0OCIvPjwvZz48L2c+PGRlZnM+PGZpbHRlciBpZD0iZjEiIHg9Ii0zLjI4OCIgeT0iLTExLjkxNyIgd2lkdGg9IjE5LjgzOCIgaGVpZ2h0PSIxNy41ODciIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIj48ZmVHYXVzc2lhbkJsdXIgc3RkRGV2aWF0aW9uPSIxLjExNyIvPjwvZmlsdGVyPjxmaWx0ZXIgaWQ9ImYyIiB4PSI0LjI1MSIgeT0iLTEzLjQ5MyIgd2lkdGg9IjM4LjkiIGhlaWdodD0iMzguNTY1IiBmaWx0ZXJVbml0cz0idXNlclNwYWNlT25Vc2UiIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiI+PGZlR2F1c3NpYW5CbHVyIHN0ZERldmlhdGlvbj0iNS40Ii8+PC9maWx0ZXI+PGZpbHRlciBpZD0iZjMiIHg9Ii0yMS44ODkiIHk9Ii0xMC41OTIiIHdpZHRoPSI0MC45NTUiIGhlaWdodD0iMzYuNTE3IiBmaWx0ZXJVbml0cz0idXNlclNwYWNlT25Vc2UiIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiI+PGZlR2F1c3NpYW5CbHVyIHN0ZERldmlhdGlvbj0iNC41OTEiLz48L2ZpbHRlcj48ZmlsdGVyIGlkPSJmNCIgeD0iLTIxLjg4OSIgeT0iLTEwLjU5MiIgd2lkdGg9IjQwLjk1NSIgaGVpZ2h0PSIzNi41MTciIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIj48ZmVHYXVzc2lhbkJsdXIgc3RkRGV2aWF0aW9uPSI0LjU5MSIvPjwvZmlsdGVyPjxmaWx0ZXIgaWQ9ImY1IiB4PSItMTkuMDk5IiB5PSItMTAuMjc4IiB3aWR0aD0iMzYuNjMyIiBoZWlnaHQ9IjM2LjU5NSIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiPjxmZUdhdXNzaWFuQmx1ciBzdGREZXZpYXRpb249IjQuNTkxIi8+PC9maWx0ZXI+PGZpbHRlciBpZD0iZjYiIHg9Ii45ODEiIHk9IjguNzU4IiB3aWR0aD0iMzMuNTMzIiBoZWlnaHQ9IjM0LjA4NyIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiPjxmZUdhdXNzaWFuQmx1ciBzdGREZXZpYXRpb249IjQuMzYzIi8+PC9maWx0ZXI+PGZpbHRlciBpZD0iZjciIHg9Ii02LjE0MyIgeT0iLTIxLjY1OSIgd2lkdGg9IjM1Ljk3OCIgaGVpZ2h0PSIzNS4yNzYiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIj48ZmVHYXVzc2lhbkJsdXIgc3RkRGV2aWF0aW9uPSIzLjk1NCIvPjwvZmlsdGVyPjxmaWx0ZXIgaWQ9ImY4IiB4PSItMTEuOTYiIHk9Ii0uNDYiIHdpZHRoPSI0NS4xMTQiIGhlaWdodD0iNDYuNTIzIiBmaWx0ZXJVbml0cz0idXNlclNwYWNlT25Vc2UiIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiI+PGZlR2F1c3NpYW5CbHVyIHN0ZERldmlhdGlvbj0iMy41MzEiLz48L2ZpbHRlcj48ZmlsdGVyIGlkPSJmOSIgeD0iMTAuNDg1IiB5PSIuNTgiIHdpZHRoPSIyNS4wOTQiIGhlaWdodD0iMjQuMDU0IiBmaWx0ZXJVbml0cz0idXNlclNwYWNlT25Vc2UiIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiI+PGZlR2F1c3NpYW5CbHVyIHN0ZERldmlhdGlvbj0iMy4xNTkiLz48L2ZpbHRlcj48ZmlsdGVyIGlkPSJmMTAiIHg9IjUuODMzIiB5PSItMTIuNDY3IiB3aWR0aD0iMzMuNTA4IiBoZWlnaHQ9IjMwLjAwNyIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiPjxmZUdhdXNzaWFuQmx1ciBzdGREZXZpYXRpb249IjIuNjY5Ii8+PC9maWx0ZXI+PGZpbHRlciBpZD0iZjExIiB4PSItOC4zNTUiIHk9Ii04Ljg3NiIgd2lkdGg9IjIyLjE5NCIgaGVpZ2h0PSIyNi4xNTEiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIj48ZmVHYXVzc2lhbkJsdXIgc3RkRGV2aWF0aW9uPSIzLjMwMyIvPjwvZmlsdGVyPjwvZGVmcz48L3N2Zz4=" x="11" y="11" width="26" height="26"/></symbol>
         <symbol id="g-opencode" viewBox="0 0 48 48"><rect width="48" height="48" rx="11" fill="#134E4A"/><rect x="13" y="13" width="22" height="22" rx="4" fill="none" stroke="#5EEAD4" stroke-width="3"/><path d="M19 20l4.5 4L19 28M25.5 28H30" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><rect x="29" y="31" width="17" height="14" rx="4" fill="#1A2130" stroke="#fff" stroke-width="1.5"/><path d="M32.5 35l2.5 2.2-2.5 2.2M37 40h4" stroke="#fff" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></symbol>
         <symbol id="g-opencode-desktop" viewBox="0 0 48 48"><rect width="48" height="48" rx="11" fill="#134E4A"/><rect x="13" y="13" width="22" height="22" rx="4" fill="none" stroke="#5EEAD4" stroke-width="3"/><path d="M19 20l4.5 4L19 28M25.5 28H30" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
         <symbol id="g-openclaw" viewBox="0 0 48 48"><rect width="48" height="48" rx="11" fill="#D97706"/><path d="M16 14l4 10-4 10M24 12v24M32 14l-4 10 4 10" fill="none" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><rect x="29" y="31" width="17" height="14" rx="4" fill="#1A2130" stroke="#fff" stroke-width="1.5"/><path d="M32.5 35l2.5 2.2-2.5 2.2M37 40h4" stroke="#fff" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></symbol>
@@ -1737,6 +1738,7 @@
             <div class="apps">
               <div id="claude-desktop-card"></div>
               <div id="codex-desktop-card"></div>
+              <div id="antigravity-desktop-card"></div>
               <div id="deepseek-desktop-card"></div>
               <div id="common-desktop-cards"></div>
             </div>
@@ -2102,6 +2104,7 @@
         if (subtab === "desktop") {
           refreshClaudeDesktopCard();
           refreshCodexDesktopCard();
+          refreshAntigravityDesktopCard();
           refreshDeepSeekDesktopCard();
           refreshCommonDesktopApps();
         } else {
@@ -2179,11 +2182,13 @@
       const TOOL_GLYPH = {
         "claude-code": "g-claude-code",
         codex: "g-codex",
+        antigravity: "g-antigravity",
         "gemini-cli": "g-gemini-cli",
         opencode: "g-opencode",
         openclaw: "g-openclaw",
         "claude-desktop": "g-claude-desktop",
         "codex-desktop": "g-codex-desktop",
+        "antigravity-desktop": "g-antigravity-desktop",
         "deepseek-desktop": "g-deepseek",
         "deepseek-harness": "g-deepseek",
         "opencode-desktop": "g-opencode-desktop",
@@ -2193,6 +2198,8 @@
       };
       const TOOL_BADGE_STYLE = {
         agents: { text: "AG", bg: "#0E7A8A" },
+        antigravity: { text: "AG", bg: "#1A73E8" },
+        "antigravity-desktop": { text: "AG", bg: "#1A73E8" },
         cursor: { text: "CU", bg: "#1F2937" },
         trae: { text: "TR", bg: "#10B981" },
         codebuddy: { text: "CB", bg: "#6366F1" },
@@ -2556,6 +2563,7 @@
       let cliToolStatuses = [];
       let claudeDesktopInstalled = false;
       let codexDesktopInstalled = false;
+      let antigravityDesktopInstalled = false;
       let mcpAgents = [];
       let skillAgents = [];
       let sessionAgents = [];
@@ -2563,15 +2571,25 @@
       function getRegisteredCliTools() {
         const source =
           cliToolStatuses.length > 0
-            ? cliToolStatuses
+            ? cliToolStatuses.filter(
+                (t) => t.installed || (t.id !== "opencode" && t.id !== "openclaw")
+              )
             : [
                 { id: "claude-code", display_name: "Claude Code", installed: null },
                 { id: "codex", display_name: "Codex CLI", installed: null },
+                { id: "antigravity", display_name: "Antigravity CLI", installed: null },
               ];
         return source.map((t) => {
-          const shortLabel = t.id === "codex" ? "Codex" : t.display_name || t.id;
+          const shortLabel =
+            t.id === "codex"
+              ? "Codex"
+              : t.id === "antigravity"
+                ? "Antigravity"
+                : t.display_name || t.id;
           const cliInstalled = !!t.installed;
-          const sharedDesktopInstalled = t.id === "codex" && codexDesktopInstalled;
+          const sharedDesktopInstalled =
+            (t.id === "codex" && codexDesktopInstalled) ||
+            (t.id === "antigravity" && antigravityDesktopInstalled);
           return {
             id: t.id,
             key: t.id,
@@ -2677,7 +2695,7 @@
         const cli = getRegisteredCliTools()
           .map((t) => `${t.id}:${t.cliInstalled ? 1 : 0}:${t.installed ? 1 : 0}`)
           .join(",");
-        return `${cli}|cd:${claudeDesktopInstalled ? 1 : 0}|xd:${codexDesktopInstalled ? 1 : 0}`;
+        return `${cli}|cd:${claudeDesktopInstalled ? 1 : 0}|xd:${codexDesktopInstalled ? 1 : 0}|ad:${antigravityDesktopInstalled ? 1 : 0}`;
       }
       let lastToolFingerprint = "";
 
@@ -2850,6 +2868,9 @@
         maybeSyncDynamicToolViews();
         const cards = [];
         for (const tool of tools) {
+          if (!tool.installed && (tool.id === "opencode" || tool.id === "openclaw")) {
+            continue;
+          }
           const card = uiEl("section", "tool");
           if (!tool.installed) card.classList.add("uninstalled");
           card.setAttribute("aria-label", tool.display_name);
@@ -2994,6 +3015,7 @@
                   } finally {
                     await refreshCliList();
                     if (tool.id === "codex") await refreshCodexDesktopCard();
+                    if (tool.id === "antigravity") await refreshAntigravityDesktopCard();
                     await refreshProviderList();
                     await refreshProxyStatus();
                   }
@@ -3007,6 +3029,7 @@
                   } finally {
                     await refreshCliList();
                     if (tool.id === "codex") await refreshCodexDesktopCard();
+                    if (tool.id === "antigravity") await refreshAntigravityDesktopCard();
                     await refreshProviderList();
                   }
                 },
@@ -3023,6 +3046,7 @@
                   } finally {
                     await refreshCliList();
                     if (tool.id === "codex") await refreshCodexDesktopCard();
+                    if (tool.id === "antigravity") await refreshAntigravityDesktopCard();
                     await refreshProviderList();
                     await refreshProxyStatus();
                   }
@@ -3046,6 +3070,7 @@
                   await invoke("reclaim_cli_gateway", { toolId: tool.id });
                   await refreshCliList();
                   if (tool.id === "codex") await refreshCodexDesktopCard();
+                  if (tool.id === "antigravity") await refreshAntigravityDesktopCard();
                 } catch (err) {
                   alert(`重新接管失败: ${err}`);
                   reclaimBtn.disabled = false;
@@ -3088,13 +3113,20 @@
         argsInput.id = `args-${toolId}`;
         argsLabel.htmlFor = argsInput.id;
         argsInput.rows = 2;
-        argsInput.placeholder = toolId === "codex" ? "--model\no3" : "--continue\n--model\nsonnet";
+        argsInput.placeholder =
+          toolId === "codex"
+            ? "--model\no3"
+            : toolId === "antigravity"
+              ? "--model\ngemini-4-argon"
+              : "--continue\n--model\nsonnet";
         argsInput.value = (config.args || []).join("\n");
         const chips = uiEl("div", "chips");
         const chipList =
           toolId === "codex"
             ? ["--model", "--full-auto", "--sandbox"]
-            : ["--continue", "--model", "--permission-mode"];
+            : toolId === "antigravity"
+              ? ["--model", "--conversation", "--effort"]
+              : ["--continue", "--model", "--permission-mode"];
         for (const flag of chipList) {
           const chip = uiEl("span", "chip", flag);
           chip.onclick = () => {
@@ -3176,7 +3208,14 @@
           const args = argsInput.value.split("\n").map((s) => s.trim()).filter(Boolean);
           const envCount = collectEnv().length;
           const dir = projectInput ? projectInput.value.trim() : "";
-          const exeName = toolId === "codex" ? "codex" : toolId === "gemini-cli" ? "gemini" : toolId;
+          const exeName =
+            toolId === "codex"
+              ? "codex"
+              : toolId === "antigravity"
+                ? "agy"
+                : toolId === "gemini-cli"
+                  ? "gemini"
+                  : toolId;
           preview.replaceChildren(
             uiEl("b", null, exeName === "claude-code" ? "claude" : exeName),
             document.createTextNode(
@@ -3526,6 +3565,165 @@
         container.replaceChildren(item);
       }
 
+      async function refreshAntigravityDesktopCard() {
+        const container = document.getElementById("antigravity-desktop-card");
+        if (!container) return;
+        try {
+          const [info, unsupported, providers, active] = await Promise.all([
+            invoke("get_antigravity_desktop_status").catch(() => null),
+            invoke("antigravity_desktop_unsupported_reason").catch(() => null),
+            invoke("list_providers").catch(() => []),
+            invoke("get_active_selection").catch(() => null),
+          ]);
+          antigravityDesktopInstalled = !!(info && !unsupported);
+          maybeSyncDynamicToolViews();
+
+          const activeProviderId = getToolActiveProviderId(active, "antigravity");
+          const activeProvider = activeProviderId
+            ? providers.find((p) => p.id === activeProviderId)
+            : null;
+          const isEnabled = isToolProviderEnabled(active, "antigravity");
+          const isRouted = !!(info && !unsupported && activeProvider && isEnabled);
+          const availModels = getProviderAvailableModels(activeProvider);
+          const selectedModel = getToolSelectedModel(active, activeProvider, "antigravity");
+
+          const item = uiEl("div", "app-item");
+          if (!info) item.classList.add("uninstalled");
+          const row = uiEl("div", "app-row");
+          row.appendChild(uiGlyph("antigravity-desktop", true));
+          const infoBox = uiEl("div");
+          const name = uiEl("div", "nm", "Google Antigravity 桌面版");
+          const mCount = availModels.length;
+          let subText = "未检测到 · 点击右侧按钮下载 Google 官方安装器";
+          let subCls = "sub";
+          if (unsupported) {
+            subText = unsupported;
+          } else if (info) {
+            const ver = info.version === "unknown" ? "已安装" : info.version;
+            if (isRouted) {
+              subText = `${ver} · 经由 ${activeProvider.name}${mCount ? `（共 ${mCount} 个模型）` : ""} · 与 Antigravity CLI 同步配置（切换后需重启桌面版）`;
+              subCls = "sub routed";
+            } else {
+              subText = `${ver} · 官方 Google 账号登录（直连） · 与 Antigravity CLI 同步配置`;
+            }
+          }
+          const meta = uiEl("div", subCls, subText);
+          infoBox.append(name, meta);
+          row.appendChild(infoBox);
+
+          const actions = uiEl("div", "acts");
+          if (info) {
+            const refreshBtn = uiButton("刷新", "i-reinstall", "btn quiet");
+            refreshBtn.onclick = () => refreshAntigravityDesktopCard();
+            const launchBtn = uiButton("打开", "i-launch", "btn primary");
+            launchBtn.onclick = async () => {
+              launchBtn.disabled = true;
+              try {
+                await invoke("launch_antigravity_desktop");
+              } catch (err) {
+                alert(`启动失败: ${err}`);
+              } finally {
+                launchBtn.disabled = false;
+              }
+            };
+            actions.append(refreshBtn, launchBtn);
+          } else if (!unsupported) {
+            const installBtn = uiButton("下载官方安装器", "i-download", "btn quiet");
+            installBtn.onclick = async () => {
+              installBtn.disabled = true;
+              setBtnLabel(installBtn, "下载中…");
+              const log = document.getElementById("install-log");
+              log.style.display = "block";
+              log.textContent = "";
+              resetProgressBar();
+              try {
+                const message = await invoke("install_antigravity_desktop");
+                appendLog(`\n${message}`, "ok");
+              } catch (err) {
+                appendLog(`\n下载或打开失败: ${err}`, "err");
+              } finally {
+                resetProgressBar();
+                await refreshAntigravityDesktopCard();
+              }
+            };
+            actions.appendChild(installBtn);
+          }
+          row.appendChild(actions);
+          item.appendChild(row);
+          if (info && !unsupported) {
+            item.appendChild(
+              uiRouteLine({
+                toolId: "antigravity-desktop",
+                toolName: "Google Antigravity 桌面版",
+                providers,
+                activeProviderId,
+                enabled: isEnabled,
+                models: availModels,
+                selectedModel,
+                onSelectProvider: async (val, selectEl) => {
+                  selectEl.disabled = true;
+                  try {
+                    if (val === "__official__") {
+                      await invoke("set_provider_enabled", { toolId: "antigravity", enabled: false });
+                    } else {
+                      await invoke("activate_provider", { toolId: "antigravity", providerId: val });
+                    }
+                  } catch (err) {
+                    alert(`切换失败: ${err}`);
+                  } finally {
+                    await refreshAntigravityDesktopCard();
+                    await refreshCliList();
+                    await refreshProviderList();
+                    await refreshProxyStatus();
+                  }
+                },
+                onSelectModel: async (nextModel, selectEl) => {
+                  selectEl.disabled = true;
+                  try {
+                    await invoke("set_cli_tool_model", { toolId: "antigravity", model: nextModel });
+                  } catch (err) {
+                    alert(`切换模型失败: ${err}`);
+                  } finally {
+                    await refreshAntigravityDesktopCard();
+                    await refreshCliList();
+                    await refreshProviderList();
+                  }
+                },
+                onToggleEnabled: async (nextEnabled, btn) => {
+                  btn.disabled = true;
+                  try {
+                    if (nextEnabled && !activeProviderId && providers.length > 0) {
+                      await invoke("activate_provider", {
+                        toolId: "antigravity",
+                        providerId: providers[0].id,
+                      });
+                    } else {
+                      await invoke("set_provider_enabled", {
+                        toolId: "antigravity",
+                        enabled: nextEnabled,
+                      });
+                    }
+                  } catch (err) {
+                    alert(`切换失败: ${err}`);
+                  } finally {
+                    await refreshAntigravityDesktopCard();
+                    await refreshCliList();
+                    await refreshProviderList();
+                    await refreshProxyStatus();
+                  }
+                },
+              })
+            );
+          }
+          item.appendChild(uiProgressSlot("antigravity-desktop"));
+          container.replaceChildren(item);
+        } catch (err) {
+          container.replaceChildren(
+            uiEl("div", "app-error", `检测 Google Antigravity 桌面版失败: ${err}`)
+          );
+        }
+      }
+
       async function refreshDeepSeekDesktopCard() {
         const container = document.getElementById("deepseek-desktop-card");
         const [info, unsupported, gatewayStatus, providers, active] = await Promise.all([
@@ -3685,6 +3883,9 @@
         const apps = await invoke("list_common_desktop_apps").catch(() => []);
         const nodes = [];
         for (const app of apps) {
+          if (!app.installed && ["windsurf", "trae", "opencode-desktop"].includes(app.id)) {
+            continue;
+          }
           const item = uiEl("div", "app-item");
           if (!app.installed) item.classList.add("uninstalled");
 
@@ -4215,7 +4416,12 @@
           if (activeId === providerId && isEnabled) {
             consumers.push({
               id: tool.id,
-              label: tool.id === "codex" && codexDesktopInstalled ? "Codex (CLI / 桌面版)" : tool.label,
+              label:
+                tool.id === "codex" && codexDesktopInstalled
+                  ? "Codex (CLI / 桌面版)"
+                  : tool.id === "antigravity" && antigravityDesktopInstalled
+                    ? "Antigravity (CLI / 桌面版)"
+                    : tool.label,
             });
           }
         }
@@ -4349,6 +4555,7 @@
           await refreshCliList();
           await refreshClaudeDesktopCard();
           await refreshCodexDesktopCard();
+          await refreshAntigravityDesktopCard();
           await refreshDeepSeekDesktopCard();
         } catch (err) {
           alert(`删除失败: ${err}`);
@@ -4383,6 +4590,7 @@
           await refreshCliList();
           await refreshClaudeDesktopCard();
           await refreshCodexDesktopCard();
+          await refreshAntigravityDesktopCard();
           await refreshDeepSeekDesktopCard();
         } catch (err) {
           alert(`保存失败: ${err}`);

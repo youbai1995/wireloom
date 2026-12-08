@@ -57,6 +57,13 @@ pub const KNOWN_SKILL_AGENTS: &[KnownSkillAgent] = &[
         always_surface: true,
     },
     KnownSkillAgent {
+        id: "antigravity",
+        display_name: "Antigravity",
+        home_dot_dir: ".gemini/config",
+        skills_subdir: "skills",
+        always_surface: false,
+    },
+    KnownSkillAgent {
         id: "deepseek-harness",
         display_name: "DeepSeek Harness",
         home_dot_dir: ".dsh",
@@ -139,6 +146,12 @@ fn user_home_dir() -> anyhow::Result<PathBuf> {
 
 fn is_agent_installed_in(home: &Path, agent: &KnownSkillAgent) -> bool {
     let base = home.join(agent.home_dot_dir);
+    if agent.id == "gemini-cli" {
+        return crate::cli_manager::GeminiCliTool.detect().is_some()
+            || base.join("skills").is_dir()
+            || base.join("tmp").is_dir()
+            || base.join("settings.json").is_file();
+    }
     if base.is_dir() {
         return true;
     }
@@ -147,6 +160,12 @@ fn is_agent_installed_in(home: &Path, agent: &KnownSkillAgent) -> bool {
         "codex" => {
             crate::cli_manager::CodexTool.detect().is_some()
                 || crate::desktop_apps::detect_codex_desktop().is_some()
+        }
+        "antigravity" => {
+            crate::cli_manager::AntigravityTool.detect().is_some()
+                || crate::desktop_apps::detect_antigravity_desktop().is_some()
+                || home.join(".gemini/antigravity").is_dir()
+                || home.join(".gemini/antigravity-cli").is_dir()
         }
         "deepseek-harness" => {
             crate::desktop_apps::detect_deepseek_desktop().is_some()

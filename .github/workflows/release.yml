@@ -31,7 +31,7 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Repo secrets — see agent-hub-updater.key(.pub) generated locally
+          # Repo secrets — see wireloom-updater.key(.pub) generated locally
           # via `cargo tauri signer generate`. TAURI_SIGNING_PRIVATE_KEY is
           # the *contents* of the .key file; the password secret can be an
           # empty string if the key was generated without one.

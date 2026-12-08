@@ -18,4 +18,5 @@
 # Keep private signing material outside this project; this rule is a safeguard
 # if a local copy is accidentally placed here again. The public key is safe.
 /agent-hub-updater.key
+/wireloom-updater.key
 

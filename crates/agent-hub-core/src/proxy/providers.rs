@@ -416,6 +416,8 @@ pub struct ActiveSelection {
     #[serde(rename = "claude-code")]
     pub claude_code: Option<String>,
     pub codex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antigravity: Option<String>,
     #[serde(default)]
     pub claude_desktop: DesktopSelection,
     #[serde(default)]
@@ -439,6 +441,8 @@ pub struct ToolModelSelection {
     pub claude_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antigravity: Option<String>,
     #[serde(
         rename = "claude-desktop",
         default,
@@ -457,6 +461,7 @@ impl ToolModelSelection {
     pub fn is_empty(&self) -> bool {
         self.claude_code.is_none()
             && self.codex.is_none()
+            && self.antigravity.is_none()
             && self.claude_desktop.is_none()
             && self.deepseek_desktop.is_none()
     }
@@ -480,6 +485,8 @@ pub struct EnabledFlags {
     pub claude_code: bool,
     #[serde(default = "default_true")]
     pub codex: bool,
+    #[serde(default = "default_true")]
+    pub antigravity: bool,
 }
 
 impl Default for EnabledFlags {
@@ -487,6 +494,7 @@ impl Default for EnabledFlags {
         Self {
             claude_code: true,
             codex: true,
+            antigravity: true,
         }
     }
 }
@@ -833,6 +841,7 @@ fn active_id_for(active: &ActiveSelection, tool_id: &str) -> Option<String> {
     match tool_id {
         "claude-code" => active.claude_code.clone(),
         "codex" => active.codex.clone(),
+        "antigravity" => active.antigravity.clone(),
         "claude-desktop" => active.claude_desktop.provider_id.clone(),
         "deepseek-desktop" => active.deepseek_desktop.provider_id.clone(),
         _ => None,
@@ -843,6 +852,7 @@ fn tool_model_for(active: &ActiveSelection, tool_id: &str) -> Option<String> {
     match tool_id {
         "claude-code" => active.models.claude_code.clone(),
         "codex" => active.models.codex.clone(),
+        "antigravity" => active.models.antigravity.clone(),
         "claude-desktop" => active.models.claude_desktop.clone(),
         "deepseek-desktop" => active.models.deepseek_desktop.clone(),
         _ => None,
@@ -881,6 +891,7 @@ fn enabled_for(active: &ActiveSelection, tool_id: &str) -> bool {
     match tool_id {
         "claude-code" => active.enabled.claude_code,
         "codex" => active.enabled.codex,
+        "antigravity" => active.enabled.antigravity,
         "claude-desktop" => active.claude_desktop.enabled,
         "deepseek-desktop" => active.deepseek_desktop.enabled,
         _ => false,
@@ -983,6 +994,7 @@ fn delete_provider_in(dir: &Path, id: &str) -> anyhow::Result<()> {
     let mut file = load_file_in(dir)?;
     if (file.active.enabled.claude_code && file.active.claude_code.as_deref() == Some(id))
         || (file.active.enabled.codex && file.active.codex.as_deref() == Some(id))
+        || (file.active.enabled.antigravity && file.active.antigravity.as_deref() == Some(id))
         || (file.active.claude_desktop.enabled
             && file.active.claude_desktop.provider_id.as_deref() == Some(id))
         || (file.active.deepseek_desktop.enabled
@@ -1001,6 +1013,9 @@ fn delete_provider_in(dir: &Path, id: &str) -> anyhow::Result<()> {
     if file.active.codex.as_deref() == Some(id) {
         file.active.codex = None;
     }
+    if file.active.antigravity.as_deref() == Some(id) {
+        file.active.antigravity = None;
+    }
     if file.active.claude_desktop.provider_id.as_deref() == Some(id) {
         file.active.claude_desktop = DesktopSelection::default();
     }
@@ -1011,9 +1026,9 @@ fn delete_provider_in(dir: &Path, id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Sets which provider a tool (`"claude-code"` | `"codex"`) should use, and
-/// turns that tool's switch on (picking a provider from the UI always means
-/// "use it now").
+/// Sets which provider a tool (`"claude-code"` | `"codex"` | `"antigravity"`)
+/// should use, and turns that tool's switch on (picking a provider from the UI
+/// always means "use it now").
 pub fn set_active(tool_id: &str, provider_id: &str) -> anyhow::Result<ProviderProfile> {
     set_active_in(&crate::home_dir()?, tool_id, provider_id)
 }
@@ -1058,6 +1073,21 @@ fn set_active_in(dir: &Path, tool_id: &str, provider_id: &str) -> anyhow::Result
                 file.active.models.codex = None;
             }
         }
+        "antigravity" => {
+            let changed_provider = file.active.antigravity.as_deref() != Some(provider_id);
+            file.active.antigravity = Some(provider_id.to_string());
+            file.active.enabled.antigravity = true;
+            if changed_provider
+                && file
+                    .active
+                    .models
+                    .antigravity
+                    .as_ref()
+                    .is_some_and(|m| !available.iter().any(|a| a == m))
+            {
+                file.active.models.antigravity = None;
+            }
+        }
         other => anyhow::bail!("unknown tool: {other}"),
     }
     let chosen = tool_model_for(&file.active, tool_id);
@@ -1066,8 +1096,8 @@ fn set_active_in(dir: &Path, tool_id: &str, provider_id: &str) -> anyhow::Result
 }
 
 /// Sets the model override for a CLI or Desktop tool (`"claude-code"` |
-/// `"codex"` | `"claude-desktop"` | `"deepseek-desktop"`), returning the
-/// effective [`ProviderProfile`] with that model applied.
+/// `"codex"` | `"antigravity"` | `"claude-desktop"` | `"deepseek-desktop"`),
+/// returning the effective [`ProviderProfile`] with that model applied.
 pub fn set_tool_model(tool_id: &str, model: &str) -> anyhow::Result<ProviderProfile> {
     set_tool_model_in(&crate::home_dir()?, tool_id, model)
 }
@@ -1090,6 +1120,9 @@ fn set_tool_model_in(dir: &Path, tool_id: &str, model: &str) -> anyhow::Result<P
         }
         "codex" => {
             file.active.models.codex = Some(trimmed.to_string());
+        }
+        "antigravity" => {
+            file.active.models.antigravity = Some(trimmed.to_string());
         }
         "claude-desktop" => {
             file.active.models.claude_desktop = Some(trimmed.to_string());
@@ -1117,6 +1150,7 @@ fn set_enabled_in(dir: &Path, tool_id: &str, enabled: bool) -> anyhow::Result<()
     match tool_id {
         "claude-code" => file.active.enabled.claude_code = enabled,
         "codex" => file.active.enabled.codex = enabled,
+        "antigravity" => file.active.enabled.antigravity = enabled,
         other => anyhow::bail!("unknown tool: {other}"),
     }
     save_file_in(dir, &file)?;
@@ -1142,6 +1176,10 @@ fn clear_active_in(dir: &Path, tool_id: &str) -> anyhow::Result<()> {
         "codex" => {
             file.active.codex = None;
             file.active.enabled.codex = true;
+        }
+        "antigravity" => {
+            file.active.antigravity = None;
+            file.active.enabled.antigravity = true;
         }
         other => anyhow::bail!("unknown tool: {other}"),
     }

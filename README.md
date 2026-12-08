@@ -30,14 +30,15 @@ WireLoom 将**「跨客户端配置/资产同步」**与**「本机回环协议�
    - **Codex CLI 与 Codex 桌面版（`~/.codex/config.toml` + `~/.codex/agent-hub-models.json`）**：配置 `wire_api = "responses"` 与自定义 `model_catalog_json` 模型目录，关闭代理时保留 `[model_providers.agent-hub]` 段以确保历史会话可正常打开。
    - **Claude Desktop（本地 3P profile）**：按位置将勾选模型映射为合法家族路由名（`claude-sonnet-5`、`claude-opus-5`、`claude-haiku-4-5`、`claude-sonnet-5-r2`…）并通过 `labelOverride` 显示真实模型名，经由带独立令牌认证的 `/claude-desktop/v1/messages` 与 `/claude-desktop/v1/models` 转发；支持一键关闭并无损恢复原有配置。
    - **DeepSeek Harness 桌面版（`~/.dsh/profiles/desktop/cordis.patch.yml`、`~/.dsh/.env`、`~/.dsh/.credentials.yaml`）**：向 `@deepseek-ai/dsh-llm-pi-ai` 注入供应商路由与全部勾选模型，自动按上下文窗口计算安全 `maxTokens` 预留压缩空间，并同步桌面端 `.credentials.yaml` 密钥库与默认模型，经由 `/dsh/v1/chat/completions` 转发。
+   - **Google Antigravity CLI 与桌面版（`~/.gemini/config/config.json`）**：写入顶层 `gateway` 与 `models` 列表（自动配置 `maxTokens` / `maxOutputTokens` 与思考支持），同时作用于 `agy` CLI 与 Antigravity 桌面版，经由 `/agy/v1/chat/completions` 转发；切换回官方模式时清除网关字段以回归原生 Google 账号登录。
 3. **跨工具 CLI 与桌面应用管理**
-   - **CLI 管理**：检测、安装、卸载与终端启动 **Claude Code、Codex、Gemini CLI、OpenCode、OpenClaw**。其中 Claude Code 与 Codex 直接从 npm registry（支持 `AGENT_HUB_NPM_REGISTRY` 镜像）拉取平台原生二进制包解包到私有目录，无需本机预装 Node.js，且绝不覆盖或删除用户的外部安装。
-   - **桌面应用管理**：提供 **Claude Desktop、Codex 桌面版、DeepSeek Harness** 的下载/导入（含安装包发布者签名校验）与网关配置，以及 **Cursor、Windsurf、Trae、OpenCode 桌面版** 的本地检测与快捷启动。
+   - **CLI 管理**：检测、安装、卸载与终端启动 **Claude Code、Codex、Google Antigravity (`agy`)、Gemini CLI、OpenCode、OpenClaw**。其中 Claude Code、Codex 与 Antigravity 直接拉取平台原生二进制包（含 SHA-512 完整性校验）解包到私有目录，无需本机预装 Node.js，且绝不覆盖或删除用户的外部安装。
+   - **桌面应用管理**：提供 **Claude Desktop、Codex 桌面版、Google Antigravity 桌面版、DeepSeek Harness** 的下载/导入（含安装包发布者签名校验）与网关配置，以及 **Cursor、Windsurf、Trae、OpenCode 桌面版** 的本地检测与快捷启动。
 4. **MCP 与 Skill 统一注册表（SSOT）同步**
-   - **MCP 同步**：支持 `stdio` / `http` / `sse` 传输协议，一键同步至 **Claude Code、Codex、Claude Desktop、Cursor、Trae、CodeBuddy**，保留用户手写的原有非托管配置。
-   - **Skill 同步**：支持从本地文件夹或 GitHub 仓库安装 Skill 至 `~/.agent-hub/skills/` 单一事实源，并按勾选分发至 **Claude Code、Codex、DeepSeek Harness、`.agents`、Cursor、Windsurf、Trae、CodeBuddy、WorkBuddy、OpenClaw、Gemini CLI**（采用目录复制而非符号链接，Windows 下无需管理员权限或开发者模式）。
+   - **MCP 同步**：支持 `stdio` / `http` / `sse` 传输协议，一键同步至 **Claude Code、Codex、Claude Desktop、Google Antigravity (`~/.gemini/config/mcp_config.json`)、Cursor、Trae、CodeBuddy**，保留用户手写的原有非托管配置。
+   - **Skill 同步**：支持从本地文件夹或 GitHub 仓库安装 Skill 至 `~/.agent-hub/skills/` 单一事实源，并按勾选分发至 **Claude Code、Codex、Google Antigravity (`~/.gemini/config/skills/`)、DeepSeek Harness、`.agents`、Cursor、Windsurf、Trae、CodeBuddy、WorkBuddy、OpenClaw、Gemini CLI**（采用目录复制而非符号链接，Windows 下无需管理员权限或开发者模式）。
 5. **跨工具本地会话历史（Session Hub）与可观测看板**
-   - 解析本机 **Claude Code、Codex、DeepSeek Harness、Gemini CLI、OpenClaw** 的本地会话记录，支持按项目检索、查看完整对话与 Token 消耗明细，并支持在终端一键恢复（Resume）Claude Code 与 Codex 会话。
+   - 解析本机 **Claude Code、Codex、Google Antigravity (CLI / 桌面版)、DeepSeek Harness、Gemini CLI、OpenClaw** 的本地会话记录，支持按项目检索、查看完整对话与 Token 消耗明细，并支持在终端一键恢复（Resume）Claude Code、Codex 与 Antigravity 会话。
    - 内置每日 Token 用量统计与本地代理请求元数据日志（状态码、耗时、输入/输出 Token、错误分类）。
 
 **提示：**不同客户端及供应商的协议、认证方式可能变化；兼容性不能由本项目保证。下载的第三方程序和用户选装的 Skill 受各自条款约束，不因本仓库采用 GPL 而改变其授权。

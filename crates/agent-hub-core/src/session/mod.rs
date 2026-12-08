@@ -7,6 +7,7 @@
 //! view, and the CLI args needed to resume that exact session in a fresh
 //! terminal when supported.
 
+mod antigravity;
 mod claude;
 mod codex;
 mod dsh;
@@ -44,6 +45,17 @@ pub fn list_session_agents() -> Vec<SessionAgentInfo> {
         "Codex"
     };
 
+    let agy_cli = crate::cli_manager::AntigravityTool.detect().is_some();
+    let agy_desktop = crate::desktop_apps::detect_antigravity_desktop().is_some();
+    let agy_installed = antigravity::is_available();
+    let agy_label = if agy_cli && agy_desktop {
+        "Antigravity (CLI / 桌面版)"
+    } else if agy_desktop && !agy_cli {
+        "Antigravity 桌面版"
+    } else {
+        "Antigravity"
+    };
+
     let dsh_installed = dsh::is_available();
     let gemini_installed = gemini::is_available();
     let openclaw_installed = openclaw::is_available();
@@ -60,6 +72,12 @@ pub fn list_session_agents() -> Vec<SessionAgentInfo> {
             display_name: codex_label.to_string(),
             installed: codex_installed,
             can_resume_in_terminal: codex_cli,
+        },
+        SessionAgentInfo {
+            id: "antigravity".to_string(),
+            display_name: agy_label.to_string(),
+            installed: agy_installed,
+            can_resume_in_terminal: agy_cli,
         },
         SessionAgentInfo {
             id: "deepseek-harness".to_string(),
@@ -148,12 +166,14 @@ pub fn daily_usage(agent_id: &str) -> anyhow::Result<Vec<DailyUsage>> {
     match agent_id {
         "claude-code" => claude::accumulate_daily(&mut map),
         "codex" => codex::accumulate_daily(&mut map),
+        "antigravity" => antigravity::accumulate_daily(&mut map),
         "deepseek-harness" => dsh::accumulate_daily(&mut map),
         "gemini-cli" => gemini::accumulate_daily(&mut map),
         "openclaw" => openclaw::accumulate_daily(&mut map),
         "all" => {
             claude::accumulate_daily(&mut map);
             codex::accumulate_daily(&mut map);
+            antigravity::accumulate_daily(&mut map);
             dsh::accumulate_daily(&mut map);
             gemini::accumulate_daily(&mut map);
             openclaw::accumulate_daily(&mut map);
@@ -200,6 +220,7 @@ pub fn list_sessions(agent_id: &str) -> anyhow::Result<Vec<SessionSummary>> {
     let mut list = match agent_id {
         "claude-code" => claude::list()?,
         "codex" => codex::list()?,
+        "antigravity" => antigravity::list()?,
         "deepseek-harness" => dsh::list()?,
         "gemini-cli" => gemini::list()?,
         "openclaw" => openclaw::list()?,
@@ -218,6 +239,7 @@ pub fn get_session_detail(agent_id: &str, session_id: &str) -> anyhow::Result<Se
     match agent_id {
         "claude-code" => claude::detail(session_id),
         "codex" => codex::detail(session_id),
+        "antigravity" => antigravity::detail(session_id),
         "deepseek-harness" => dsh::detail(session_id),
         "gemini-cli" => gemini::detail(session_id),
         "openclaw" => openclaw::detail(session_id),
@@ -231,6 +253,7 @@ pub fn resume_args(agent_id: &str, session_id: &str) -> anyhow::Result<Vec<Strin
     match agent_id {
         "claude-code" => Ok(vec!["--resume".to_string(), session_id.to_string()]),
         "codex" => Ok(vec!["resume".to_string(), session_id.to_string()]),
+        "antigravity" => Ok(vec![format!("--conversation={session_id}")]),
         other => anyhow::bail!("该工具暂不支持在外部终端直接恢复会话: {other}"),
     }
 }

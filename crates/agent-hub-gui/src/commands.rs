@@ -1,7 +1,8 @@
 use agent_hub_core::cli_manager::{self, InstallProgress, InstalledInfo};
 use agent_hub_core::config_inject::{
-    inject_claude_settings, inject_codex_config, remove_claude_settings, remove_codex_config,
-    ProviderConfig as InjectProviderConfig,
+    inject_antigravity_config, inject_claude_settings, inject_codex_config,
+    remove_antigravity_config, remove_claude_settings, remove_codex_config,
+    ProviderConfig as InjectProviderConfig, AGY_PROXY_PREFIX,
 };
 use agent_hub_core::desktop_apps::{self, DesktopAppInfo};
 use agent_hub_core::launch_config::{self, LaunchConfig};
@@ -160,6 +161,32 @@ pub async fn launch_deepseek_desktop() -> Result<(), String> {
     run_blocking(|| desktop_apps::launch_deepseek_desktop().map_err(|e| e.to_string())).await
 }
 
+#[tauri::command]
+pub async fn get_antigravity_desktop_status() -> Option<DesktopAppInfo> {
+    tokio::task::spawn_blocking(desktop_apps::detect_antigravity_desktop)
+        .await
+        .ok()
+        .flatten()
+}
+
+#[tauri::command]
+pub fn antigravity_desktop_unsupported_reason() -> Option<&'static str> {
+    desktop_apps::antigravity_desktop_unsupported_reason()
+}
+
+#[tauri::command]
+pub async fn install_antigravity_desktop(app: AppHandle) -> Result<String, String> {
+    let tx = spawn_progress_forwarder(app);
+    desktop_apps::install_antigravity_desktop(tx)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn launch_antigravity_desktop() -> Result<(), String> {
+    run_blocking(|| desktop_apps::launch_antigravity_desktop().map_err(|e| e.to_string())).await
+}
+
 fn detect_gateway_drift(tool: &dyn cli_manager::CliTool, proxy_port: Option<u16>) -> Option<String> {
     if !tool.supports_gateway() {
         return None;
@@ -195,6 +222,21 @@ fn detect_gateway_drift(tool: &dyn cli_manager::CliTool, proxy_port: Option<u16>
                 let desc = match (provider, base_url) {
                     (Some(p), Some(u)) => format!("当前指向 {p} ({u})"),
                     (Some(p), None) => format!("当前指向 {p}"),
+                    _ => "当前配置未指向 WireLoom 代理".to_string(),
+                };
+                Some(desc)
+            }
+        }
+        "antigravity" => {
+            let expected_agy = format!("{expected_base}{AGY_PROXY_PREFIX}");
+            let (enabled, url) =
+                agent_hub_core::config_inject::read_antigravity_gateway_status(&paths.config_file);
+            if enabled && url.as_deref() == Some(expected_agy.as_str()) {
+                None
+            } else {
+                let desc = match (enabled, url) {
+                    (true, Some(u)) => format!("当前配置指向 {u}"),
+                    (false, _) => "当前配置未启用网关".to_string(),
                     _ => "当前配置未指向 WireLoom 代理".to_string(),
                 };
                 Some(desc)
@@ -341,7 +383,7 @@ pub async fn update_provider(
     // activation time and would keep serving the old model/tiers. No proxy
     // restart is needed to fix that; only the injected file is stale.
     if let Some(port) = state.proxy_port().await {
-        for tool_id in ["claude-code", "codex"] {
+        for tool_id in ["claude-code", "codex", "antigravity"] {
             if let Ok(Some(effective)) = proxy::active_provider_for(tool_id) {
                 if effective.id == id {
                     inject_provider_config(tool_id, &effective, port)?;
@@ -513,10 +555,11 @@ fn inject_provider_config(
         provider_name: Some(provider.name.clone()),
     };
     let paths = tool.config_paths();
-    let result = if tool.id() == "claude-code" {
-        inject_claude_settings(&paths.config_file, &inject_cfg)
-    } else {
-        inject_codex_config(&paths.config_file, &inject_cfg)
+    let result = match tool.id() {
+        "claude-code" => inject_claude_settings(&paths.config_file, &inject_cfg),
+        "codex" => inject_codex_config(&paths.config_file, &inject_cfg),
+        "antigravity" => inject_antigravity_config(&paths.config_file, &inject_cfg),
+        other => Err(anyhow::anyhow!("tool does not support gateway: {other}")),
     };
     result.map_err(|e| format!("failed to update {} config: {e}", tool.display_name()))
 }
@@ -587,6 +630,31 @@ pub fn sync_active_cli_proxy_port(port: u16) {
             }
         }
     }
+    if let Ok(Some(provider)) = proxy::active_provider_for("antigravity") {
+        if let Some(tool) = cli_manager::registry()
+            .into_iter()
+            .find(|t| t.id() == "antigravity")
+        {
+            let path = tool.config_paths().config_file;
+            if let Ok(raw) = std::fs::read_to_string(&path) {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    let is_ours = val
+                        .pointer("/gateway/apiKey")
+                        .and_then(|v| v.as_str())
+                        == Some("agent-hub-managed");
+                    let expected_agy_url = format!("{expected_url}{AGY_PROXY_PREFIX}");
+                    let url_matches = val
+                        .pointer("/gateway/url")
+                        .and_then(|v| v.as_str())
+                        .map(|u| u.trim_end_matches('/') == expected_agy_url)
+                        .unwrap_or(false);
+                    if is_ours && !url_matches {
+                        let _ = inject_provider_config("antigravity", &provider, port);
+                    }
+                }
+            }
+        }
+    }
     if let Ok(Some(provider)) = proxy::desktop_provider() {
         if let Ok(status) = desktop_apps::claude_desktop_config::status(Some(port)) {
             if !status.configured && status.url.is_some() {
@@ -628,6 +696,7 @@ pub async fn set_cli_tool_model(
     let is_enabled = match tool_id.as_str() {
         "claude-code" => active.enabled.claude_code,
         "codex" => active.enabled.codex,
+        "antigravity" => active.enabled.antigravity,
         "claude-desktop" => active.claude_desktop.enabled,
         "deepseek-desktop" => active.deepseek_desktop.enabled,
         _ => false,
@@ -638,7 +707,9 @@ pub async fn set_cli_tool_model(
             None => state.restart_proxy().await.map_err(|e| e.to_string())?,
         };
         match tool_id.as_str() {
-            "claude-code" | "codex" => inject_provider_config(&tool_id, &provider, port)?,
+            "claude-code" | "codex" | "antigravity" => {
+                inject_provider_config(&tool_id, &provider, port)?
+            }
             "claude-desktop" => desktop_apps::claude_desktop_config::sync(&provider, port)
                 .map_err(|e| format!("failed to update Claude Desktop config: {e}"))?,
             "deepseek-desktop" => desktop_apps::deepseek_config::sync(&provider, port)
@@ -665,6 +736,7 @@ pub async fn set_provider_enabled(
         let provider_id = match tool_id.as_str() {
             "claude-code" => selection.claude_code,
             "codex" => selection.codex,
+            "antigravity" => selection.antigravity,
             other => return Err(format!("unknown tool: {other}")),
         }
         .ok_or_else(|| "请先选择一个供应商".to_string())?;
@@ -677,10 +749,11 @@ pub async fn set_provider_enabled(
             .ok_or_else(|| format!("unknown tool: {tool_id}"))?;
 
         let path = tool.config_paths().config_file;
-        let result = if tool.id() == "claude-code" {
-            remove_claude_settings(&path)
-        } else {
-            remove_codex_config(&path)
+        let result = match tool.id() {
+            "claude-code" => remove_claude_settings(&path),
+            "codex" => remove_codex_config(&path),
+            "antigravity" => remove_antigravity_config(&path),
+            other => Err(anyhow::anyhow!("unknown tool: {other}")),
         };
         result.map_err(|e| e.to_string())?;
 
@@ -839,10 +912,11 @@ pub fn restore_cli_config(tool_id: String) -> Result<(), String> {
         .ok_or_else(|| format!("unknown tool: {tool_id}"))?;
 
     let path = tool.config_paths().config_file;
-    let result = if tool.id() == "claude-code" {
-        remove_claude_settings(&path)
-    } else {
-        remove_codex_config(&path)
+    let result = match tool.id() {
+        "claude-code" => remove_claude_settings(&path),
+        "codex" => remove_codex_config(&path),
+        "antigravity" => remove_antigravity_config(&path),
+        other => Err(anyhow::anyhow!("unknown tool: {other}")),
     };
     result.map_err(|e| e.to_string())?;
 

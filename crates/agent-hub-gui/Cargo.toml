@@ -9,7 +9,7 @@ name = "agent_hub_gui_lib"
 path = "src/lib.rs"
 
 [[bin]]
-name = "agent-hub-gui"
+name = "wireloom"
 path = "src/main.rs"
 
 [build-dependencies]

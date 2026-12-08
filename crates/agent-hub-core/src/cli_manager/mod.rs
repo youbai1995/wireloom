@@ -1,8 +1,10 @@
+mod antigravity;
 mod claude;
 mod codex;
 mod npm;
 mod npm_cli;
 
+pub use antigravity::AntigravityTool;
 pub use claude::ClaudeCodeTool;
 pub use codex::CodexTool;
 pub use npm_cli::{GeminiCliTool, OpenClawTool, OpenCodeTool};
@@ -80,6 +82,7 @@ pub fn registry() -> Vec<Box<dyn CliTool>> {
     vec![
         Box::new(ClaudeCodeTool),
         Box::new(CodexTool),
+        Box::new(AntigravityTool),
         Box::new(GeminiCliTool),
         Box::new(OpenCodeTool),
         Box::new(OpenClawTool),

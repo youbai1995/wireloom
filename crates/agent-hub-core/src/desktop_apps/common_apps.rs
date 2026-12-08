@@ -126,12 +126,20 @@ fn detect_spec(spec: &CommonDesktopSpec) -> Option<DesktopAppInfo> {
 pub fn list_common_desktop_apps() -> Vec<CommonDesktopAppStatus> {
     SPECS
         .iter()
-        .map(|spec| CommonDesktopAppStatus {
-            id: spec.id,
-            display_name: spec.display_name,
-            description: spec.description,
-            download_url: spec.download_url,
-            installed: detect_spec(spec),
+        .filter_map(|spec| {
+            let installed = detect_spec(spec);
+            if installed.is_none()
+                && matches!(spec.id, "windsurf" | "trae" | "opencode-desktop")
+            {
+                return None;
+            }
+            Some(CommonDesktopAppStatus {
+                id: spec.id,
+                display_name: spec.display_name,
+                description: spec.description,
+                download_url: spec.download_url,
+                installed,
+            })
         })
         .collect()
 }

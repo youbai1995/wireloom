@@ -1,3 +1,4 @@
+mod antigravity_desktop;
 mod claude_desktop;
 pub mod claude_desktop_config;
 pub mod claude_desktop_models;
@@ -6,6 +7,10 @@ pub mod common_apps;
 pub mod deepseek_config;
 mod deepseek_desktop;
 
+pub use antigravity_desktop::{
+    launch as launch_antigravity_desktop,
+    unsupported_reason as antigravity_desktop_unsupported_reason,
+};
 pub use claude_desktop::{
     launch as launch_claude_desktop, unsupported_reason as claude_desktop_unsupported_reason,
 };
@@ -43,6 +48,11 @@ fn codex_cache() -> &'static DetectCache {
 }
 
 fn deepseek_cache() -> &'static DetectCache {
+    static CACHE: OnceLock<DetectCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn antigravity_cache() -> &'static DetectCache {
     static CACHE: OnceLock<DetectCache> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
 }
@@ -109,5 +119,15 @@ pub fn detect_deepseek_desktop() -> Option<DesktopAppInfo> {
 pub async fn install_deepseek_desktop(sink: ProgressSink) -> anyhow::Result<String> {
     let res = deepseek_desktop::install(sink).await;
     invalidate_cache(deepseek_cache());
+    res
+}
+
+pub fn detect_antigravity_desktop() -> Option<DesktopAppInfo> {
+    cached_detect(antigravity_cache(), antigravity_desktop::detect)
+}
+
+pub async fn install_antigravity_desktop(sink: ProgressSink) -> anyhow::Result<String> {
+    let res = antigravity_desktop::install(sink).await;
+    invalidate_cache(antigravity_cache());
     res
 }

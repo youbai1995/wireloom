@@ -256,7 +256,7 @@ fn yaml_quote(s: &str) -> String {
 
 fn build_pi_ai_block(provider: &ProviderProfile, port: u16) -> String {
     let url = gateway_url(port);
-    let display_name = format!("Agent Hub ({})", provider.name.trim());
+    let display_name = format!("WireLoom ({})", provider.name.trim());
     let raw_models = provider.available_models();
     let mut model_entries = Vec::new();
     let mut seen = std::collections::HashSet::new();

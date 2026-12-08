@@ -1,6 +1,11 @@
+mod antigravity_config;
 mod claude_settings;
 mod codex_toml;
 
+pub use antigravity_config::{
+    inject_antigravity_config, read_antigravity_gateway_status, remove_antigravity_config,
+    AGY_PROXY_PREFIX,
+};
 pub use claude_settings::{inject_claude_settings, read_claude_base_url, remove_claude_settings};
 pub use codex_toml::{
     codex_model_catalog, inject_codex_config, read_codex_gateway_status, remove_codex_config,

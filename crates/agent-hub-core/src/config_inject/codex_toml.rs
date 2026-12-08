@@ -67,7 +67,7 @@ pub fn codex_model_catalog(
     let via_label = provider_name
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("Agent Hub");
+        .unwrap_or("WireLoom");
 
     let mut entries: Vec<Value> = Vec::new();
     let mut seen_slugs = std::collections::HashSet::new();
@@ -334,7 +334,7 @@ pub fn inject_codex_config(config_file: &Path, provider: &ProviderConfig) -> any
         .ok_or_else(|| anyhow::anyhow!("model_providers is not a table"))?;
 
     let mut provider_table = Table::new();
-    provider_table["name"] = value("Agent Hub");
+    provider_table["name"] = value("WireLoom");
     provider_table["base_url"] = value(format!("{}/v1", provider.base_url.trim_end_matches('/')));
     // Modern Codex requires `wire_api = "responses"` (`wire_api = "chat"` was
     // removed in Codex 0.84+). Our local proxy translates `/v1/responses` to

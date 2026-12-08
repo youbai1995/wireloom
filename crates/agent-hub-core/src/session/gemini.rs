@@ -20,7 +20,8 @@ fn tmp_dir() -> Option<PathBuf> {
 }
 
 pub fn is_available() -> bool {
-    gemini_root().is_some_and(|d| d.is_dir()) || which::which("gemini").is_ok()
+    use crate::cli_manager::CliTool;
+    tmp_dir().is_some() || crate::cli_manager::GeminiCliTool.detect().is_some()
 }
 
 pub fn list() -> anyhow::Result<Vec<SessionSummary>> {

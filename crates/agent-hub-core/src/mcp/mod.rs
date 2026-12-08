@@ -125,6 +125,21 @@ pub fn known_mcp_target_specs() -> anyhow::Result<Vec<McpTargetSpec>> {
         always_surface: false,
     });
 
+    let antigravity_cfg = home.join(".gemini").join("config").join("mcp_config.json");
+    let antigravity_installed = crate::cli_manager::AntigravityTool.detect().is_some()
+        || crate::desktop_apps::detect_antigravity_desktop().is_some()
+        || home.join(".gemini").join("config").is_dir()
+        || home.join(".gemini").join("antigravity").is_dir()
+        || home.join(".gemini").join("antigravity-cli").is_dir();
+    specs.push(McpTargetSpec {
+        id: "antigravity",
+        display_name: "Antigravity",
+        format: McpConfigFormat::McpServersJson,
+        config_path: antigravity_cfg,
+        installed: antigravity_installed,
+        always_surface: false,
+    });
+
     let extra_json_tools = [
         ("cursor", "Cursor", ".cursor", "mcp.json"),
         ("trae", "Trae", ".trae", "mcp.json"),
@@ -305,6 +320,7 @@ fn parse_json_mcp_file(path: &Path) -> Vec<(String, DiscoveredEntry)> {
         let ty = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
         let url = obj
             .get("url")
+            .or_else(|| obj.get("serverUrl"))
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .trim()

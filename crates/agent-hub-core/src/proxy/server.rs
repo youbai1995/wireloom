@@ -290,6 +290,12 @@ pub async fn run_proxy() -> anyhow::Result<ProxyHandle> {
         .route("/dsh/v1/responses", post(handle_dsh_responses))
         .route("/dsh/v1/messages", post(handle_dsh_messages))
         .route("/dsh/v1/models", get(handle_dsh_models))
+        .route(
+            "/agy/v1/chat/completions",
+            post(handle_agy_chat_completions),
+        )
+        .route("/agy/v1/models", get(handle_agy_models))
+        .route("/agy/v1beta/models", get(handle_agy_models))
         .with_state(state);
 
     let port_file = crate::home_dir()?.join(PROXY_PORT_FILE_NAME);
@@ -326,7 +332,7 @@ fn provider_error() -> Response {
             "type": "error",
             "error": {
                 "type": "overloaded_error",
-                "message": "No upstream provider configured for this tool. Set one in Agent Hub's settings."
+                "message": "No upstream provider configured for this tool. Set one in WireLoom's settings."
             }
         })),
     )
@@ -1230,6 +1236,50 @@ async fn handle_dsh_models() -> Response {
                 })
                 .collect();
             Json(serde_json::json!({ "object": "list", "data": data })).into_response()
+        }
+        Ok(None) => provider_error(),
+        Err(err) => upstream_error(&err.to_string()),
+    }
+}
+
+/// `POST /agy/v1/chat/completions` — for Google Antigravity (`agy` CLI &
+/// Antigravity Desktop configured with `wireProtocol: "openai"`).
+async fn handle_agy_chat_completions(State(state): State<AppState>, body: Body) -> Response {
+    let provider = match active_provider_for("antigravity") {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            let mut ctx = LogCtx::new("antigravity", NO_PROVIDER_LABEL, String::new(), true);
+            ctx.fail(503, request_log::ERROR_NO_PROVIDER);
+            return provider_error();
+        }
+        Err(err) => return upstream_error(&err.to_string()),
+    };
+    forward_openai_chat_completions(state, "antigravity", provider, body).await
+}
+
+/// `GET /agy/v1/models` and `GET /agy/v1beta/models` — serves Antigravity's
+/// gateway model discovery list when queried by `agy` or Antigravity Desktop.
+async fn handle_agy_models() -> Response {
+    match active_provider_for("antigravity") {
+        Ok(Some(provider)) => {
+            let data: Vec<serde_json::Value> = provider
+                .available_models()
+                .into_iter()
+                .map(|m| {
+                    let (bare, is_one_m) = claude_desktop_models::strip_one_m(&m);
+                    serde_json::json!({
+                        "id": bare,
+                        "name": format!("models/{bare}"),
+                        "displayName": bare,
+                        "object": "model",
+                        "context_length": if is_one_m { 1_000_000 } else { 262_144 },
+                        "inputTokenLimit": if is_one_m { 1_000_000 } else { 262_144 },
+                        "outputTokenLimit": 64_000,
+                        "thinking": true,
+                    })
+                })
+                .collect();
+            Json(serde_json::json!({ "object": "list", "data": data, "models": data })).into_response()
         }
         Ok(None) => provider_error(),
         Err(err) => upstream_error(&err.to_string()),

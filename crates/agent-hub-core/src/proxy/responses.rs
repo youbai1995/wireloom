@@ -8,20 +8,20 @@
 
 use super::convert::{
     content_as_text, extract_call_delta_signature, extract_call_signature, extract_delta_signature,
-    extract_message_signature, is_gemini_model, keep_signature, kept_signature, non_empty,
-    sanitize_gemini_schema, SKIP_THOUGHT_SIGNATURE_VALIDATOR,
+    extract_message_signature, extract_reasoning_details_text, is_gemini_model, keep_signature,
+    kept_signature, merge_consecutive_user_messages, non_empty, sanitize_gemini_schema,
+    split_think_tags, ThinkTagParser, INTERRUPTED_TOOL_OUTPUT, SKIP_THOUGHT_SIGNATURE_VALIDATOR,
 };
 use super::openai::{
+    apply_thinking_intent, normalize_chat_request_for_model, requires_reasoning_on_tool_calls,
     ChatChunkDelta, ChatCompletionChunk, ChatCompletionsRequest, ChatCompletionsResponse,
     ChatContent, ChatContentPart, ChatFunctionCall, ChatFunctionDef, ChatImageUrl, ChatMessage,
-    ChatTool, ChatToolCall, ChatUsage, GoogleExtraContent,
+    ChatTool, ChatToolCall, ChatUsage, GoogleExtraContent, ThinkingIntent,
 };
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 const TOOL_SEARCH_NAME: &str = "tool_search";
-const INTERRUPTED_TOOL_OUTPUT: &str =
-    "[The result of this tool call is unavailable: the turn was interrupted.]";
 
 /// Metadata remembered for each offered tool so the response encoder can map a
 /// flat function call back to Codex's `custom_tool_call`, `tool_search_call`,
@@ -298,10 +298,6 @@ fn extract_reasoning_text(item: &Value) -> String {
     buf
 }
 
-fn is_deepseek_model(model: &str) -> bool {
-    model.to_ascii_lowercase().contains("deepseek")
-}
-
 /// Translates an OpenAI Responses API request (`POST /v1/responses`) into a
 /// `ChatCompletionsRequest` suitable for an OpenAI-compatible upstream.
 pub fn responses_request_to_chat_completions(
@@ -331,7 +327,7 @@ pub fn responses_request_to_chat_completions(
         .to_string();
 
     let is_gemini = is_gemini_model(target_model);
-    let is_deepseek = is_deepseek_model(target_model);
+    let needs_reasoning_on_tools = requires_reasoning_on_tool_calls(target_model);
 
     let mut messages: Vec<ChatMessage> = Vec::new();
     let mut found_tools: Vec<Value> = Vec::new();
@@ -379,6 +375,7 @@ pub fn responses_request_to_chat_completions(
                         role: "tool".to_string(),
                         content: Some(ChatContent::Text(INTERRUPTED_TOOL_OUTPUT.to_string())),
                         reasoning_content: None,
+                        reasoning_details: None,
                         thinking_signature: None,
                         extra_content: None,
                         tool_calls: None,
@@ -392,9 +389,9 @@ pub fn responses_request_to_chat_completions(
             } else {
                 Some(std::mem::take(assistant_reasoning).join("\n"))
             };
-            // DeepSeek thinking mode requires `reasoning_content` on every
+            // DeepSeek / Kimi thinking mode requires `reasoning_content` on every
             // assistant message that makes tool calls (`replaysReasoning`).
-            if is_deepseek && !calls_vec.is_empty() && reasoning_content.is_none() {
+            if needs_reasoning_on_tools && !calls_vec.is_empty() && reasoning_content.is_none() {
                 reasoning_content = Some(" ".to_string());
             }
 
@@ -410,6 +407,7 @@ pub fn responses_request_to_chat_completions(
                 role: "assistant".to_string(),
                 content: parts_to_chat_content(std::mem::take(assistant_parts)),
                 reasoning_content,
+                reasoning_details: None,
                 thinking_signature: msg_sig,
                 extra_content: None,
                 tool_calls: if calls_vec.is_empty() {
@@ -432,6 +430,7 @@ pub fn responses_request_to_chat_completions(
                     role: "user".to_string(),
                     content: Some(ChatContent::Text(s.clone())),
                     reasoning_content: None,
+                    reasoning_details: None,
                     thinking_signature: None,
                     extra_content: None,
                     tool_calls: None,
@@ -473,6 +472,7 @@ pub fn responses_request_to_chat_completions(
                                             "<system-reminder>\n{text}\n</system-reminder>"
                                         ))),
                                         reasoning_content: None,
+                                        reasoning_details: None,
                                         thinking_signature: None,
                                         extra_content: None,
                                         tool_calls: None,
@@ -518,6 +518,7 @@ pub fn responses_request_to_chat_completions(
                                     role: "user".to_string(),
                                     content: Some(content),
                                     reasoning_content: None,
+                                    reasoning_details: None,
                                     thinking_signature: None,
                                     extra_content: None,
                                     tool_calls: None,
@@ -558,6 +559,7 @@ pub fn responses_request_to_chat_completions(
                                     role: "user".to_string(),
                                     content: Some(content),
                                     reasoning_content: None,
+                                    reasoning_details: None,
                                     thinking_signature: None,
                                     extra_content: None,
                                     tool_calls: None,
@@ -648,6 +650,7 @@ pub fn responses_request_to_chat_completions(
                                 role: "tool".to_string(),
                                 content: Some(ChatContent::Text(text)),
                                 reasoning_content: None,
+                                reasoning_details: None,
                                 thinking_signature: None,
                                 extra_content: None,
                                 tool_calls: None,
@@ -674,6 +677,7 @@ pub fn responses_request_to_chat_completions(
                                     role: "user".to_string(),
                                     content: Some(ChatContent::Text(msg_text)),
                                     reasoning_content: None,
+                                    reasoning_details: None,
                                     thinking_signature: None,
                                     extra_content: None,
                                     tool_calls: None,
@@ -689,6 +693,7 @@ pub fn responses_request_to_chat_completions(
                                     role: "tool".to_string(),
                                     content: Some(ChatContent::Text(text)),
                                     reasoning_content: None,
+                                    reasoning_details: None,
                                     thinking_signature: None,
                                     extra_content: None,
                                     tool_calls: None,
@@ -720,6 +725,7 @@ pub fn responses_request_to_chat_completions(
                 role: "system".to_string(),
                 content: Some(ChatContent::Text(system_prompt)),
                 reasoning_content: None,
+                reasoning_details: None,
                 thinking_signature: None,
                 extra_content: None,
                 tool_calls: None,
@@ -891,10 +897,28 @@ pub fn responses_request_to_chat_completions(
 
     let tool_choice = obj.get("tool_choice").and_then(|tc| convert_responses_tool_choice(tc));
 
-    let chat_req = ChatCompletionsRequest {
+    let thinking_intent = obj
+        .get("reasoning")
+        .and_then(|r| r.get("effort"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|effort| {
+            if matches!(effort.to_ascii_lowercase().as_str(), "none" | "off") {
+                ThinkingIntent::Disabled
+            } else {
+                ThinkingIntent::Enabled {
+                    effort: Some(effort.to_string()),
+                    budget_tokens: None,
+                }
+            }
+        });
+
+    let mut chat_req = ChatCompletionsRequest {
         model: target_model.to_string(),
         messages,
         max_tokens,
+        max_completion_tokens: None,
         temperature,
         top_p,
         stop: None,
@@ -906,37 +930,15 @@ pub fn responses_request_to_chat_completions(
         } else {
             parallel_tool_calls
         },
+        reasoning_effort: None,
+        enable_thinking: None,
+        thinking_budget: None,
+        thinking: None,
     };
+    apply_thinking_intent(&mut chat_req, thinking_intent);
+    normalize_chat_request_for_model(&mut chat_req);
 
     Ok((chat_req, tool_meta, stream))
-}
-
-fn merge_consecutive_user_messages(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
-    let mut out: Vec<ChatMessage> = Vec::with_capacity(messages.len());
-    for msg in messages {
-        if msg.role == "user" {
-            if let Some(prev) = out.last_mut() {
-                if prev.role == "user" {
-                    let prev_parts = match prev.content.take() {
-                        Some(ChatContent::Text(t)) => vec![ChatContentPart::Text { text: t }],
-                        Some(ChatContent::Parts(p)) => p,
-                        None => Vec::new(),
-                    };
-                    let next_parts = match msg.content {
-                        Some(ChatContent::Text(t)) => vec![ChatContentPart::Text { text: t }],
-                        Some(ChatContent::Parts(p)) => p,
-                        None => Vec::new(),
-                    };
-                    let mut combined = prev_parts;
-                    combined.extend(next_parts);
-                    prev.content = parts_to_chat_content(combined);
-                    continue;
-                }
-            }
-        }
-        out.push(msg);
-    }
-    out
 }
 
 fn convert_responses_tool_choice(tc: &Value) -> Option<Value> {
@@ -1082,12 +1084,31 @@ pub fn chat_completions_response_to_responses(
 
     if let Some(choice) = choice {
         let mut turn_sig = extract_message_signature(&choice.message);
-        if let Some(reasoning) = choice
+        let mut reasoning_text = choice
             .message
             .reasoning_content
             .as_deref()
             .and_then(|s| non_empty(Some(s)))
-        {
+            .or_else(|| extract_reasoning_details_text(choice.message.reasoning_details.as_deref()));
+
+        let has_tool_calls = choice
+            .message
+            .tool_calls
+            .as_ref()
+            .is_some_and(|c| !c.is_empty());
+
+        let raw_text = choice.message.content.and_then(content_as_text);
+        let final_text = if let Some(raw) = raw_text {
+            let (tag_think, stripped) = split_think_tags(&raw);
+            if reasoning_text.is_none() {
+                reasoning_text = tag_think;
+            }
+            (!stripped.is_empty()).then_some(stripped)
+        } else {
+            None
+        };
+
+        if let Some(reasoning) = reasoning_text {
             output.push(json!({
                 "id": format!("rs_{}", new_short_id()),
                 "type": "reasoning",
@@ -1099,33 +1120,25 @@ pub fn chat_completions_response_to_responses(
             }));
         }
 
-        let has_tool_calls = choice
-            .message
-            .tool_calls
-            .as_ref()
-            .is_some_and(|c| !c.is_empty());
-
-        if let Some(text) = choice.message.content.and_then(content_as_text) {
-            if !text.is_empty() {
-                let phase = if has_tool_calls {
-                    "commentary"
-                } else {
-                    "final_answer"
-                };
-                output.push(json!({
-                    "id": format!("msg_{}", new_short_id()),
-                    "type": "message",
-                    "role": "assistant",
-                    "status": "completed",
-                    "phase": phase,
-                    "content": [{
-                        "type": "output_text",
-                        "text": text,
-                        "annotations": [],
-                        "logprobs": []
-                    }]
-                }));
-            }
+        if let Some(text) = final_text {
+            let phase = if has_tool_calls {
+                "commentary"
+            } else {
+                "final_answer"
+            };
+            output.push(json!({
+                "id": format!("msg_{}", new_short_id()),
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "phase": phase,
+                "content": [{
+                    "type": "output_text",
+                    "text": text,
+                    "annotations": [],
+                    "logprobs": []
+                }]
+            }));
         }
 
         if let Some(calls) = choice.message.tool_calls {
@@ -1227,6 +1240,13 @@ enum OpenItem {
     },
 }
 
+#[derive(Debug, Default, Clone)]
+struct BufferedResponsesToolCall {
+    call_id: String,
+    name: String,
+    args: String,
+}
+
 pub struct ResponsesStreamConverter {
     response_id: String,
     model: String,
@@ -1234,6 +1254,8 @@ pub struct ResponsesStreamConverter {
     seq: u64,
     started: bool,
     open_item: OpenItem,
+    buffered_tool_calls: BTreeMap<u32, BufferedResponsesToolCall>,
+    think_parser: ThinkTagParser,
     next_output_index: usize,
     completed_output: Vec<Value>,
     tool_meta: ToolMetaMap,
@@ -1259,6 +1281,8 @@ impl ResponsesStreamConverter {
             seq: 0,
             started: false,
             open_item: OpenItem::None,
+            buffered_tool_calls: BTreeMap::new(),
+            think_parser: ThinkTagParser::default(),
             next_output_index: 0,
             completed_output: Vec::new(),
             tool_meta,
@@ -1345,7 +1369,8 @@ impl ResponsesStreamConverter {
 
         if let Some(err) = chunk.error {
             self.had_error = true;
-            out.extend(self.close_open_item());
+            out.extend(self.flush_think_parser());
+            out.extend(self.close_and_flush_tools());
             let message = err
                 .get("message")
                 .and_then(Value::as_str)
@@ -1380,6 +1405,146 @@ impl ResponsesStreamConverter {
         out
     }
 
+    fn emit_reasoning_text(&mut self, thinking: String, out: &mut Vec<ResponsesSseEvent>) {
+        if thinking.is_empty() {
+            return;
+        }
+        let need_open = !matches!(self.open_item, OpenItem::Reasoning { .. });
+        if need_open {
+            out.extend(self.close_and_flush_tools());
+            let item_id = format!("rs_{}", new_short_id());
+            let output_index = self.next_output_index;
+            self.next_output_index += 1;
+
+            let mut added = Map::new();
+            added.insert("output_index".into(), json!(output_index));
+            added.insert(
+                "item".into(),
+                json!({
+                    "id": item_id,
+                    "type": "reasoning",
+                    "status": "in_progress",
+                    "summary": []
+                }),
+            );
+            out.push(self.emit("response.output_item.added", added));
+
+            let mut part_added = Map::new();
+            part_added.insert("item_id".into(), json!(item_id));
+            part_added.insert("output_index".into(), json!(output_index));
+            part_added.insert("summary_index".into(), json!(0));
+            part_added.insert(
+                "part".into(),
+                json!({
+                    "type": "summary_text",
+                    "text": ""
+                }),
+            );
+            out.push(self.emit("response.reasoning_summary_part.added", part_added));
+
+            self.open_item = OpenItem::Reasoning {
+                item_id,
+                output_index,
+                text: String::new(),
+            };
+        }
+
+        if let OpenItem::Reasoning {
+            item_id,
+            output_index,
+            text,
+        } = &mut self.open_item
+        {
+            text.push_str(&thinking);
+            let item_id = item_id.clone();
+            let output_index = *output_index;
+            let mut d = Map::new();
+            d.insert("item_id".into(), json!(item_id));
+            d.insert("output_index".into(), json!(output_index));
+            d.insert("summary_index".into(), json!(0));
+            d.insert("delta".into(), json!(thinking));
+            out.push(self.emit("response.reasoning_summary_text.delta", d));
+        }
+    }
+
+    fn emit_message_text(&mut self, content: String, out: &mut Vec<ResponsesSseEvent>) {
+        if content.is_empty() {
+            return;
+        }
+        let need_open = !matches!(self.open_item, OpenItem::Message { .. });
+        if need_open {
+            out.extend(self.close_and_flush_tools());
+            let item_id = format!("msg_{}", new_short_id());
+            let output_index = self.next_output_index;
+            self.next_output_index += 1;
+
+            let mut added = Map::new();
+            added.insert("output_index".into(), json!(output_index));
+            added.insert(
+                "item".into(),
+                json!({
+                    "id": item_id,
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "in_progress",
+                    "content": []
+                }),
+            );
+            out.push(self.emit("response.output_item.added", added));
+
+            let mut part_added = Map::new();
+            part_added.insert("item_id".into(), json!(item_id));
+            part_added.insert("output_index".into(), json!(output_index));
+            part_added.insert("content_index".into(), json!(0));
+            part_added.insert(
+                "part".into(),
+                json!({
+                    "type": "output_text",
+                    "text": "",
+                    "annotations": [],
+                    "logprobs": []
+                }),
+            );
+            out.push(self.emit("response.content_part.added", part_added));
+
+            self.open_item = OpenItem::Message {
+                item_id,
+                output_index,
+                text: String::new(),
+            };
+        }
+
+        if let OpenItem::Message {
+            item_id,
+            output_index,
+            text,
+        } = &mut self.open_item
+        {
+            text.push_str(&content);
+            let item_id = item_id.clone();
+            let output_index = *output_index;
+            let mut d = Map::new();
+            d.insert("item_id".into(), json!(item_id));
+            d.insert("output_index".into(), json!(output_index));
+            d.insert("content_index".into(), json!(0));
+            d.insert("delta".into(), json!(content));
+            d.insert("logprobs".into(), json!([]));
+            out.push(self.emit("response.output_text.delta", d));
+        }
+    }
+
+    fn flush_think_parser(&mut self) -> Vec<ResponsesSseEvent> {
+        let mut out = Vec::new();
+        let (think, text) = self.think_parser.flush();
+        if let Some(t) = think {
+            self.emit_reasoning_text(t, &mut out);
+        }
+        if let Some(p) = text {
+            self.emit_message_text(p, &mut out);
+        }
+        out
+    }
+
     fn feed_delta(&mut self, delta: ChatChunkDelta) -> Vec<ResponsesSseEvent> {
         let mut out = Vec::new();
 
@@ -1387,129 +1552,26 @@ impl ResponsesStreamConverter {
             self.record_turn_signature(sig);
         }
 
-        if let Some(thinking) = delta.reasoning_content.filter(|s| !s.is_empty()) {
-            let need_open = !matches!(self.open_item, OpenItem::Reasoning { .. });
-            if need_open {
-                out.extend(self.close_open_item());
-                let item_id = format!("rs_{}", new_short_id());
-                let output_index = self.next_output_index;
-                self.next_output_index += 1;
-
-                let mut added = Map::new();
-                added.insert("output_index".into(), json!(output_index));
-                added.insert(
-                    "item".into(),
-                    json!({
-                        "id": item_id,
-                        "type": "reasoning",
-                        "status": "in_progress",
-                        "summary": []
-                    }),
-                );
-                out.push(self.emit("response.output_item.added", added));
-
-                let mut part_added = Map::new();
-                part_added.insert("item_id".into(), json!(item_id));
-                part_added.insert("output_index".into(), json!(output_index));
-                part_added.insert("summary_index".into(), json!(0));
-                part_added.insert(
-                    "part".into(),
-                    json!({
-                        "type": "summary_text",
-                        "text": ""
-                    }),
-                );
-                out.push(self.emit("response.reasoning_summary_part.added", part_added));
-
-                self.open_item = OpenItem::Reasoning {
-                    item_id,
-                    output_index,
-                    text: String::new(),
-                };
-            }
-
-            if let OpenItem::Reasoning {
-                item_id,
-                output_index,
-                text,
-            } = &mut self.open_item
-            {
-                text.push_str(&thinking);
-                let item_id = item_id.clone();
-                let output_index = *output_index;
-                let mut d = Map::new();
-                d.insert("item_id".into(), json!(item_id));
-                d.insert("output_index".into(), json!(output_index));
-                d.insert("summary_index".into(), json!(0));
-                d.insert("delta".into(), json!(thinking));
-                out.push(self.emit("response.reasoning_summary_text.delta", d));
-            }
+        let explicit_thinking = delta
+            .reasoning_content
+            .filter(|s| !s.is_empty())
+            .or_else(|| extract_reasoning_details_text(delta.reasoning_details.as_deref()));
+        if let Some(thinking) = explicit_thinking {
+            self.emit_reasoning_text(thinking, &mut out);
         }
 
-        if let Some(content) = delta.content.filter(|s| !s.is_empty()) {
-            let need_open = !matches!(self.open_item, OpenItem::Message { .. });
-            if need_open {
-                out.extend(self.close_open_item());
-                let item_id = format!("msg_{}", new_short_id());
-                let output_index = self.next_output_index;
-                self.next_output_index += 1;
-
-                let mut added = Map::new();
-                added.insert("output_index".into(), json!(output_index));
-                added.insert(
-                    "item".into(),
-                    json!({
-                        "id": item_id,
-                        "type": "message",
-                        "role": "assistant",
-                        "status": "in_progress",
-                        "content": []
-                    }),
-                );
-                out.push(self.emit("response.output_item.added", added));
-
-                let mut part_added = Map::new();
-                part_added.insert("item_id".into(), json!(item_id));
-                part_added.insert("output_index".into(), json!(output_index));
-                part_added.insert("content_index".into(), json!(0));
-                part_added.insert(
-                    "part".into(),
-                    json!({
-                        "type": "output_text",
-                        "text": "",
-                        "annotations": [],
-                        "logprobs": []
-                    }),
-                );
-                out.push(self.emit("response.content_part.added", part_added));
-
-                self.open_item = OpenItem::Message {
-                    item_id,
-                    output_index,
-                    text: String::new(),
-                };
+        if let Some(raw_content) = delta.content.filter(|s| !s.is_empty()) {
+            let (tag_think, plain_text) = self.think_parser.feed(&raw_content);
+            if let Some(t) = tag_think {
+                self.emit_reasoning_text(t, &mut out);
             }
-
-            if let OpenItem::Message {
-                item_id,
-                output_index,
-                text,
-            } = &mut self.open_item
-            {
-                text.push_str(&content);
-                let item_id = item_id.clone();
-                let output_index = *output_index;
-                let mut d = Map::new();
-                d.insert("item_id".into(), json!(item_id));
-                d.insert("output_index".into(), json!(output_index));
-                d.insert("content_index".into(), json!(0));
-                d.insert("delta".into(), json!(content));
-                d.insert("logprobs".into(), json!([]));
-                out.push(self.emit("response.output_text.delta", d));
+            if let Some(p) = plain_text {
+                self.emit_message_text(p, &mut out);
             }
         }
 
         if let Some(tool_calls) = delta.tool_calls {
+            out.extend(self.flush_think_parser());
             for call in tool_calls {
                 let per_call_sig = extract_call_delta_signature(&call);
                 if let Some(sig) = &per_call_sig {
@@ -1517,32 +1579,46 @@ impl ResponsesStreamConverter {
                         self.record_turn_signature(sig.clone());
                     }
                 }
-                if let Some(id) = call.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let trimmed_id = call
+                    .id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                if let Some(id) = &trimmed_id {
                     if !self.tool_call_ids.iter().any(|existing| existing == id) {
-                        self.tool_call_ids.push(id.to_string());
+                        self.tool_call_ids.push(id.clone());
                     }
                     if let Some(sig) = per_call_sig.as_deref().or(self.turn_signature.as_deref()) {
                         keep_signature(id, sig);
                     }
                 }
 
-                let is_same_call = matches!(
+                let call_name = call
+                    .function
+                    .as_ref()
+                    .and_then(|f| f.name.as_deref())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let arg_delta = call
+                    .function
+                    .and_then(|f| f.arguments)
+                    .filter(|s| !s.is_empty());
+
+                let active_matches = matches!(
                     &self.open_item,
                     OpenItem::ToolCall { chunk_index, .. } if *chunk_index == call.index
                 );
+                let is_tool_open = matches!(&self.open_item, OpenItem::ToolCall { .. });
 
-                if !is_same_call {
+                if !is_tool_open {
                     out.extend(self.close_open_item());
-                    let name = call
-                        .function
-                        .as_ref()
-                        .and_then(|f| f.name.clone())
-                        .unwrap_or_default();
-                    let call_id = call
-                        .id
-                        .clone()
-                        .filter(|s| !s.trim().is_empty())
+                    let name = call_name.unwrap_or_default();
+                    let call_id = trimmed_id
                         .unwrap_or_else(|| format!("call_{}", new_short_id()));
+                    if !self.tool_call_ids.iter().any(|existing| existing == &call_id) {
+                        self.tool_call_ids.push(call_id.clone());
+                    }
                     let prefix = item_prefix_for(self.tool_meta.get(&name));
                     let item_id = format!("{prefix}{}", new_short_id());
                     let output_index = self.next_output_index;
@@ -1569,40 +1645,129 @@ impl ResponsesStreamConverter {
                         name,
                         args: String::new(),
                     };
-                }
-
-                if let Some(arg_delta) = call
-                    .function
-                    .and_then(|f| f.arguments)
-                    .filter(|s| !s.is_empty())
-                {
-                    if let OpenItem::ToolCall {
-                        item_id,
-                        output_index,
-                        name,
-                        args,
-                        ..
-                    } = &mut self.open_item
-                    {
-                        args.push_str(&arg_delta);
-                        let is_custom_or_search = self
-                            .tool_meta
-                            .get(name)
-                            .is_some_and(|m| m.custom || m.search);
-                        if !is_custom_or_search {
-                            let item_id = item_id.clone();
-                            let output_index = *output_index;
-                            let mut d = Map::new();
-                            d.insert("item_id".into(), json!(item_id));
-                            d.insert("output_index".into(), json!(output_index));
-                            d.insert("delta".into(), json!(arg_delta));
-                            out.push(self.emit("response.function_call_arguments.delta", d));
+                    if let Some(arg_delta) = arg_delta {
+                        if let OpenItem::ToolCall {
+                            item_id,
+                            output_index,
+                            name,
+                            args,
+                            ..
+                        } = &mut self.open_item
+                        {
+                            args.push_str(&arg_delta);
+                            let is_custom_or_search = self
+                                .tool_meta
+                                .get(name)
+                                .is_some_and(|m| m.custom || m.search);
+                            if !is_custom_or_search {
+                                let item_id = item_id.clone();
+                                let output_index = *output_index;
+                                let mut d = Map::new();
+                                d.insert("item_id".into(), json!(item_id));
+                                d.insert("output_index".into(), json!(output_index));
+                                d.insert("delta".into(), json!(arg_delta));
+                                out.push(self.emit("response.function_call_arguments.delta", d));
+                            }
                         }
+                    }
+                } else if active_matches {
+                    if let Some(arg_delta) = arg_delta {
+                        if let OpenItem::ToolCall {
+                            item_id,
+                            output_index,
+                            name,
+                            args,
+                            ..
+                        } = &mut self.open_item
+                        {
+                            args.push_str(&arg_delta);
+                            let is_custom_or_search = self
+                                .tool_meta
+                                .get(name)
+                                .is_some_and(|m| m.custom || m.search);
+                            if !is_custom_or_search {
+                                let item_id = item_id.clone();
+                                let output_index = *output_index;
+                                let mut d = Map::new();
+                                d.insert("item_id".into(), json!(item_id));
+                                d.insert("output_index".into(), json!(output_index));
+                                d.insert("delta".into(), json!(arg_delta));
+                                out.push(self.emit("response.function_call_arguments.delta", d));
+                            }
+                        }
+                    }
+                } else {
+                    let entry = self.buffered_tool_calls.entry(call.index).or_default();
+                    if entry.call_id.is_empty() {
+                        if let Some(id) = trimmed_id {
+                            entry.call_id = id;
+                        }
+                    }
+                    if let Some(name) = call_name {
+                        entry.name.push_str(&name);
+                    }
+                    if let Some(arg_delta) = arg_delta {
+                        entry.args.push_str(&arg_delta);
                     }
                 }
             }
         }
 
+        out
+    }
+
+    fn close_and_flush_tools(&mut self) -> Vec<ResponsesSseEvent> {
+        let mut out = self.close_open_item();
+        let buffered = std::mem::take(&mut self.buffered_tool_calls);
+        for (chunk_index, call) in buffered {
+            let call_id = if call.call_id.is_empty() {
+                format!("call_{}", new_short_id())
+            } else {
+                call.call_id
+            };
+            if let Some(sig) = &self.turn_signature {
+                keep_signature(&call_id, sig);
+            }
+            let prefix = item_prefix_for(self.tool_meta.get(&call.name));
+            let item_id = format!("{prefix}{}", new_short_id());
+            let output_index = self.next_output_index;
+            self.next_output_index += 1;
+
+            let initial_item = build_tool_call_item(
+                &item_id,
+                &call_id,
+                &call.name,
+                "",
+                "in_progress",
+                &self.tool_meta,
+            );
+            let mut added = Map::new();
+            added.insert("output_index".into(), json!(output_index));
+            added.insert("item".into(), initial_item);
+            out.push(self.emit("response.output_item.added", added));
+
+            let is_custom_or_search = self
+                .tool_meta
+                .get(&call.name)
+                .is_some_and(|m| m.custom || m.search);
+            if !is_custom_or_search && !call.args.is_empty() {
+                let mut d = Map::new();
+                d.insert("item_id".into(), json!(item_id));
+                d.insert("output_index".into(), json!(output_index));
+                d.insert("delta".into(), json!(call.args));
+                out.push(self.emit("response.function_call_arguments.delta", d));
+            }
+
+            self.open_item = OpenItem::ToolCall {
+                chunk_index,
+                item_id,
+                output_index,
+                call_id,
+                name: call.name,
+                args: call.args,
+            };
+            out.extend(self.close_open_item());
+        }
         out
     }
 
@@ -1764,7 +1929,8 @@ impl ResponsesStreamConverter {
         if !self.started {
             out.extend(self.start());
         }
-        out.extend(self.close_open_item());
+        out.extend(self.flush_think_parser());
+        out.extend(self.close_and_flush_tools());
 
         let (status, event_name, incomplete_details) = match self.finish_reason.as_deref() {
             Some("length") => (
@@ -1894,6 +2060,7 @@ mod tests {
                     role: "assistant".into(),
                     content: Some(ChatContent::Text("Applying patch now.".into())),
                     reasoning_content: Some("Need to patch file.".into()),
+                    reasoning_details: None,
                     thinking_signature: None,
                     extra_content: None,
                     tool_calls: Some(vec![ChatToolCall {
@@ -1960,5 +2127,52 @@ mod tests {
         assert!(event_names.contains(&"response.output_text.delta"));
         assert!(event_names.contains(&"response.custom_tool_call_input.done"));
         assert_eq!(event_names.last().copied(), Some("response.completed"));
+    }
+
+    #[test]
+    fn responses_interleaved_parallel_tool_calls_and_reasoning_effort() {
+        let req = json!({
+            "model": "gpt-5.3-codex",
+            "reasoning": {"effort": "xhigh"},
+            "input": [{"type": "message", "role": "user", "content": "hi"}],
+            "stream": true
+        });
+        let (gpt_chat, _, _) =
+            responses_request_to_chat_completions(req.clone(), "gpt-5.3-codex").unwrap();
+        assert_eq!(gpt_chat.reasoning_effort.as_deref(), Some("high"));
+
+        let (qwen_chat, _, _) =
+            responses_request_to_chat_completions(req, "qwen3-coder").unwrap();
+        assert_eq!(qwen_chat.enable_thinking, Some(true));
+
+        let mut conv =
+            ResponsesStreamConverter::new("resp_par".into(), "MiniMax-M2.7".into(), ToolMetaMap::new());
+        let mut events = conv.start();
+        let chunks = [
+            json!({"choices": [{"index": 0, "delta": {"content": "<think>plan</think>ok"}, "finish_reason": null}]}),
+            json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "c0", "type": "function", "function": {"name": "exec", "arguments": "{\"cmd\":"}}]}, "finish_reason": null}]}),
+            json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "c1", "type": "function", "function": {"name": "read", "arguments": "{\"p\":"}}]}, "finish_reason": null}]}),
+            json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "\"ls\"}"}}]}, "finish_reason": null}]}),
+            json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"a\"}"}}]}, "finish_reason": "tool_calls"}]}),
+        ];
+        for raw in chunks {
+            let chunk: ChatCompletionChunk = serde_json::from_value(raw).unwrap();
+            events.extend(conv.feed(chunk));
+        }
+        events.extend(conv.finish());
+
+        let completed = events.last().unwrap();
+        assert_eq!(completed.event, "response.completed");
+        let payload: Value = serde_json::from_str(&completed.data).unwrap();
+        let output = payload["response"]["output"].as_array().unwrap();
+        assert_eq!(output.len(), 4);
+        assert_eq!(output[0]["type"], "reasoning");
+        assert_eq!(output[0]["summary"][0]["text"], "plan");
+        assert_eq!(output[1]["type"], "message");
+        assert_eq!(output[1]["content"][0]["text"], "ok");
+        assert_eq!(output[2]["call_id"], "c0");
+        assert_eq!(output[2]["arguments"], "{\"cmd\":\"ls\"}");
+        assert_eq!(output[3]["call_id"], "c1");
+        assert_eq!(output[3]["arguments"], "{\"p\":\"a\"}");
     }
 }

@@ -567,9 +567,8 @@ pub async fn test_connection_with_options(
     protocol: ProviderProtocol,
     proxy_url: Option<&str>,
 ) -> anyhow::Result<u128> {
-    let url = format!("{}/models", base_url.trim_end_matches('/'));
     let start = std::time::Instant::now();
-    models_response(&url, api_key, protocol, proxy_url).await?;
+    models_endpoint_response(base_url, api_key, protocol, proxy_url).await?;
     Ok(start.elapsed().as_millis())
 }
 
@@ -600,20 +599,44 @@ pub async fn fetch_models_with_options(
     protocol: ProviderProtocol,
     proxy_url: Option<&str>,
 ) -> anyhow::Result<Vec<String>> {
-    let trimmed = base_url.trim_end_matches('/');
-    let primary_url = format!("{trimmed}/models");
-    let resp = match models_response(&primary_url, api_key, protocol, proxy_url).await {
-        Ok(r) => r,
-        Err(first_err) if !trimmed.ends_with("/v1") => {
-            let fallback_url = format!("{trimmed}/v1/models");
-            models_response(&fallback_url, api_key, protocol, proxy_url)
-                .await
-                .map_err(|_| first_err)?
-        }
-        Err(err) => return Err(err),
-    };
+    let resp = models_endpoint_response(base_url, api_key, protocol, proxy_url).await?;
     let body: serde_json::Value = resp.json().await.context("模型列表响应不是合法 JSON")?;
     parse_models_value(&body)
+}
+
+async fn models_endpoint_response(
+    base_url: &str,
+    api_key: &str,
+    protocol: ProviderProtocol,
+    proxy_url: Option<&str>,
+) -> anyhow::Result<reqwest::Response> {
+    let trimmed = base_url.trim_end_matches('/');
+    let primary_url = if trimmed.ends_with("/models") {
+        trimmed.to_string()
+    } else if reqwest::Url::parse(trimmed)
+        .ok()
+        .is_some_and(|u| u.path().is_empty() || u.path() == "/")
+    {
+        format!("{trimmed}/v1/models")
+    } else {
+        format!("{trimmed}/models")
+    };
+    match models_response(&primary_url, api_key, protocol, proxy_url).await {
+        Ok(r) => Ok(r),
+        Err(first_err) if !trimmed.ends_with("/models") => {
+            let fallback_url = if primary_url.ends_with("/v1/models") {
+                format!("{trimmed}/models")
+            } else if !trimmed.ends_with("/v1") {
+                format!("{trimmed}/v1/models")
+            } else {
+                return Err(first_err);
+            };
+            models_response(&fallback_url, api_key, protocol, proxy_url)
+                .await
+                .map_err(|_| first_err)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub(crate) fn parse_models_value(body: &serde_json::Value) -> anyhow::Result<Vec<String>> {

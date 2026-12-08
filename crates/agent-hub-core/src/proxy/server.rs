@@ -1,8 +1,12 @@
 use super::anthropic::{MessagesRequest, StreamEvent};
 use super::convert::{
-    anthropic_request_to_chat_completions, chat_completions_response_to_messages, StreamConverter,
+    anthropic_request_to_chat_completions, chat_completions_response_to_messages, is_gemini_model,
+    kept_signature, sanitize_gemini_schema, StreamConverter, SKIP_THOUGHT_SIGNATURE_VALIDATOR,
 };
-use super::openai::{ChatCompletionChunk, ChatCompletionsResponse};
+use super::openai::{
+    requires_reasoning_on_tool_calls, ChatCompletionChunk, ChatCompletionsResponse,
+    GoogleExtraContent,
+};
 use super::providers::{
     active_provider_for, build_http_client, deepseek_provider, desktop_provider, ProviderProtocol,
     PROXY_PORT_FILE_NAME,
@@ -276,7 +280,7 @@ pub async fn run_proxy() -> anyhow::Result<ProxyHandle> {
         .route("/claude-desktop/v1/messages", post(handle_desktop_messages))
         .route(
             "/claude-desktop/v1/messages/count_tokens",
-            post(handle_count_tokens),
+            post(handle_desktop_count_tokens),
         )
         .route("/claude-desktop/v1/models", get(handle_desktop_models))
         .route(
@@ -465,12 +469,279 @@ async fn handle_codex_models() -> Response {
     }
 }
 
-async fn handle_count_tokens(body: Body) -> Response {
+async fn handle_count_tokens(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let is_desktop = gateway_token()
+        .ok()
+        .is_some_and(|token| desktop_auth(&headers, &token));
+    count_tokens_for_tool(state, &headers, body, is_desktop).await
+}
+
+async fn handle_desktop_count_tokens(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    count_tokens_for_tool(state, &headers, body, true).await
+}
+
+async fn count_tokens_for_tool(
+    state: AppState,
+    req_headers: &HeaderMap,
+    body: Body,
+    is_desktop: bool,
+) -> Response {
     let bytes = axum::body::to_bytes(body, 16 * 1024 * 1024)
         .await
         .unwrap_or_default();
-    let estimated_tokens = ((bytes.len() / 4) as u32).max(1);
+
+    let provider = if is_desktop {
+        desktop_provider().ok().flatten()
+    } else {
+        active_provider_for("claude-code").ok().flatten()
+    };
+
+    if let Some(provider) = provider {
+        if provider.protocol_kind() == ProviderProtocol::Anthropic {
+            if let Ok(mut raw_req) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                let requested = raw_req
+                    .get("model")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let target_model = if is_desktop {
+                    claude_desktop_models::resolve_model(&provider, requested)
+                        .unwrap_or_else(|| provider.resolve_model(requested))
+                } else {
+                    provider.resolve_model(requested)
+                };
+                if let Some(obj) = raw_req.as_object_mut() {
+                    obj.insert(
+                        "model".to_string(),
+                        serde_json::Value::String(target_model),
+                    );
+                }
+                if let Ok(client) = state.client_for(&provider) {
+                    let url = append_api_path(&provider.base_url, "/messages/count_tokens");
+                    if let Ok(resp) =
+                        build_anthropic_request(&client, &url, &provider.api_key, req_headers, false)
+                            .json(&raw_req)
+                            .send()
+                            .await
+                    {
+                        if resp.status().is_success() {
+                            if let Ok(json_val) = resp.json::<serde_json::Value>().await {
+                                return Json(json_val).into_response();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let estimated_tokens = estimate_input_tokens(&bytes);
     Json(serde_json::json!({ "input_tokens": estimated_tokens })).into_response()
+}
+
+/// Estimates token count for `/messages/count_tokens` fallback without letting
+/// base64-encoded image payloads inflate the byte count by 100x.
+fn estimate_input_tokens(bytes: &[u8]) -> u32 {
+    fn walk(val: &serde_json::Value, text_bytes: &mut usize, images: &mut u32) {
+        match val {
+            serde_json::Value::String(s) => {
+                if s.starts_with("data:image/") && s.contains(";base64,") {
+                    *images += 1;
+                } else {
+                    *text_bytes += s.len();
+                }
+            }
+            serde_json::Value::Array(arr) => {
+                for item in arr {
+                    walk(item, text_bytes, images);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                if map.get("type").and_then(serde_json::Value::as_str) == Some("base64")
+                    && map
+                        .get("media_type")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|m| m.starts_with("image/"))
+                {
+                    *images += 1;
+                    return;
+                }
+                for (k, v) in map {
+                    *text_bytes += k.len();
+                    walk(v, text_bytes, images);
+                }
+            }
+            _ => {
+                *text_bytes += 4;
+            }
+        }
+    }
+
+    if let Ok(val) = serde_json::from_slice::<serde_json::Value>(bytes) {
+        let mut text_bytes = 0usize;
+        let mut images = 0u32;
+        walk(&val, &mut text_bytes, &mut images);
+        let text_tokens = (text_bytes / 4) as u32;
+        return text_tokens.saturating_add(images.saturating_mul(1600)).max(1);
+    }
+    ((bytes.len() / 4) as u32).max(1)
+}
+
+fn build_anthropic_request(
+    client: &reqwest::Client,
+    url: &str,
+    api_key: &str,
+    req_headers: &HeaderMap,
+    use_bearer: bool,
+) -> reqwest::RequestBuilder {
+    let mut builder = client
+        .post(url)
+        .header("x-api-key", api_key)
+        .header(
+            "anthropic-version",
+            req_headers
+                .get("anthropic-version")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("2023-06-01"),
+        );
+    if use_bearer {
+        builder = builder.bearer_auth(api_key);
+    }
+    if let Some(beta) = req_headers
+        .get("anthropic-beta")
+        .and_then(|v| v.to_str().ok())
+    {
+        builder = builder.header("anthropic-beta", beta);
+    }
+    if let Some(ua) = req_headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+    {
+        builder = builder.header(reqwest::header::USER_AGENT, ua);
+    }
+    builder
+}
+
+fn should_rectify_anthropic_error(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    let mentions_thinking = lower.contains("thinking")
+        || lower.contains("redacted_thinking")
+        || lower.contains("signature")
+        || lower.contains("budget_tokens");
+    let mentions_mismatch = lower.contains("invalid")
+        || lower.contains("expected")
+        || lower.contains("must start")
+        || lower.contains("cannot be modified")
+        || lower.contains("must be less than")
+        || lower.contains("max_tokens")
+        || lower.contains("corrupt");
+    mentions_thinking && mentions_mismatch
+}
+
+/// Strips historical `thinking`/`redacted_thinking` blocks and clamps invalid
+/// `thinking.budget_tokens` so multi-channel relays or resumed sessions recover
+/// cleanly from Anthropic thinking-signature / budget HTTP 400 errors
+/// (modeled after CC-Switch's thinking rectifier).
+fn rectify_anthropic_thinking_request(req: &mut serde_json::Value) -> bool {
+    let mut changed = false;
+    let Some(obj) = req.as_object_mut() else {
+        return false;
+    };
+
+    if let Some(messages) = obj
+        .get_mut("messages")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for msg in messages {
+            let is_assistant = msg
+                .get("role")
+                .and_then(serde_json::Value::as_str)
+                == Some("assistant");
+            if let Some(blocks) = msg
+                .get_mut("content")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                let before = blocks.len();
+                blocks.retain(|b| {
+                    !matches!(
+                        b.get("type").and_then(serde_json::Value::as_str),
+                        Some("thinking" | "redacted_thinking")
+                    )
+                });
+                if blocks.len() != before {
+                    changed = true;
+                    if blocks.is_empty() && is_assistant {
+                        blocks.push(serde_json::json!({ "type": "text", "text": " " }));
+                    }
+                }
+            }
+        }
+    }
+
+    let max_tokens = obj
+        .get("max_tokens")
+        .and_then(serde_json::Value::as_u64);
+    if let Some(thinking_obj) = obj
+        .get_mut("thinking")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        if let (Some(budget), Some(max_tok)) = (
+            thinking_obj
+                .get("budget_tokens")
+                .and_then(serde_json::Value::as_u64),
+            max_tokens,
+        ) {
+            if budget >= max_tok {
+                if max_tok > 1024 {
+                    thinking_obj.insert(
+                        "budget_tokens".to_string(),
+                        serde_json::json!(max_tok - 1),
+                    );
+                } else {
+                    obj.remove("thinking");
+                }
+                changed = true;
+            }
+        }
+    }
+
+    changed
+}
+
+fn rewrite_first_model_in_chunk(
+    chunk: bytes::Bytes,
+    target_model: &str,
+    response_model: &str,
+    rewritten: &mut bool,
+) -> bytes::Bytes {
+    if *rewritten {
+        return chunk;
+    }
+    let Ok(text) = std::str::from_utf8(&chunk) else {
+        return chunk;
+    };
+    for pattern in [
+        format!("\"model\":\"{target_model}\""),
+        format!("\"model\": \"{target_model}\""),
+    ] {
+        if let Some(pos) = text.find(&pattern) {
+            let replacement = format!("\"model\":\"{response_model}\"");
+            let mut out = String::with_capacity(text.len() + replacement.len());
+            out.push_str(&text[..pos]);
+            out.push_str(&replacement);
+            out.push_str(&text[pos + pattern.len()..]);
+            *rewritten = true;
+            return bytes::Bytes::from(out);
+        }
+    }
+    chunk
 }
 
 async fn messages_for_tool(
@@ -525,6 +796,9 @@ fn protocol_mismatch_error(message: &str) -> Response {
 
 fn append_api_path(base_url: &str, suffix: &str) -> String {
     let trimmed = base_url.trim_end_matches('/');
+    if trimmed.ends_with(suffix) {
+        return trimmed.to_string();
+    }
     if let Ok(parsed) = reqwest::Url::parse(trimmed) {
         if parsed.path().is_empty() || parsed.path() == "/" {
             return format!("{trimmed}/v1{suffix}");
@@ -610,7 +884,7 @@ async fn messages_for_provider(
                     serde_json::Value::String(target_model.clone()),
                 );
             }
-            let mut ctx = LogCtx::new(tool, &provider.name, target_model, stream_requested);
+            let mut ctx = LogCtx::new(tool, &provider.name, target_model.clone(), stream_requested);
             let client = match state.client_for(&provider) {
                 Ok(c) => c,
                 Err(err) => {
@@ -618,29 +892,160 @@ async fn messages_for_provider(
                     return upstream_error(&err.to_string());
                 }
             };
-            let mut builder = client
-                .post(append_api_path(&provider.base_url, "/messages"))
-                .header("x-api-key", &provider.api_key)
-                .header(
-                    "anthropic-version",
-                    req_headers
-                        .get("anthropic-version")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("2023-06-01"),
-                );
-            if let Some(beta) = req_headers
-                .get("anthropic-beta")
-                .and_then(|v| v.to_str().ok())
+            let url = append_api_path(&provider.base_url, "/messages");
+            let mut use_bearer = false;
+            let mut upstream = match build_anthropic_request(
+                &client,
+                &url,
+                &provider.api_key,
+                req_headers,
+                false,
+            )
+            .json(&raw_req)
+            .send()
+            .await
             {
-                builder = builder.header("anthropic-beta", beta);
-            }
-            let upstream = match builder.json(&raw_req).send().await {
                 Ok(r) => r,
                 Err(err) => {
                     ctx.fail(502, request_log::ERROR_TRANSPORT);
                     return upstream_error(&err.to_string());
                 }
             };
+
+            // Some third-party Anthropic relays require `Authorization: Bearer`
+            // instead of `x-api-key`. Retry once with Bearer auth on 401.
+            if upstream.status() == reqwest::StatusCode::UNAUTHORIZED && !provider.api_key.is_empty() {
+                if let Ok(retried) = build_anthropic_request(
+                    &client,
+                    &url,
+                    &provider.api_key,
+                    req_headers,
+                    true,
+                )
+                .json(&raw_req)
+                .send()
+                .await
+                {
+                    if retried.status() != reqwest::StatusCode::UNAUTHORIZED {
+                        use_bearer = true;
+                        upstream = retried;
+                    } else {
+                        upstream = retried;
+                    }
+                }
+            }
+
+            // Thinking signature / budget rectifier: if upstream rejects with 400
+            // due to thinking signature or budget mismatch, strip invalid
+            // historical thinking blocks / clamp budget and retry once.
+            if upstream.status() == reqwest::StatusCode::BAD_REQUEST {
+                let status = StatusCode::BAD_REQUEST;
+                let content_type = upstream
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                let err_body = upstream.text().await.unwrap_or_default();
+                if should_rectify_anthropic_error(&err_body) {
+                    let mut rectified = raw_req.clone();
+                    if rectify_anthropic_thinking_request(&mut rectified) {
+                        if let Ok(retried) = build_anthropic_request(
+                            &client,
+                            &url,
+                            &provider.api_key,
+                            req_headers,
+                            use_bearer,
+                        )
+                        .json(&rectified)
+                        .send()
+                        .await
+                        {
+                            upstream = retried;
+                        } else {
+                            ctx.fail(status.as_u16(), request_log::ERROR_UPSTREAM_STATUS);
+                            let mut builder = Response::builder().status(status);
+                            if let Some(ct) = content_type {
+                                builder = builder.header(axum::http::header::CONTENT_TYPE, ct);
+                            }
+                            return builder
+                                .body(Body::from(err_body))
+                                .unwrap_or_else(|_| upstream_error("failed to build response"));
+                        }
+                    } else {
+                        ctx.fail(status.as_u16(), request_log::ERROR_UPSTREAM_STATUS);
+                        let mut builder = Response::builder().status(status);
+                        if let Some(ct) = content_type {
+                            builder = builder.header(axum::http::header::CONTENT_TYPE, ct);
+                        }
+                        return builder
+                            .body(Body::from(err_body))
+                            .unwrap_or_else(|_| upstream_error("failed to build response"));
+                    }
+                } else {
+                    ctx.fail(status.as_u16(), request_log::ERROR_UPSTREAM_STATUS);
+                    let mut builder = Response::builder().status(status);
+                    if let Some(ct) = content_type {
+                        builder = builder.header(axum::http::header::CONTENT_TYPE, ct);
+                    }
+                    return builder
+                        .body(Body::from(err_body))
+                        .unwrap_or_else(|_| upstream_error("failed to build response"));
+                }
+            }
+
+            if is_desktop && response_model != target_model && upstream.status().is_success() {
+                if !stream_requested {
+                    let status = StatusCode::from_u16(upstream.status().as_u16())
+                        .unwrap_or(StatusCode::OK);
+                    if let Ok(mut body_val) = upstream.json::<serde_json::Value>().await {
+                        let usage = body_val.get("usage").and_then(|u| {
+                            let input = u.get("input_tokens").and_then(|v| v.as_u64())? as u32;
+                            let output = u.get("output_tokens").and_then(|v| v.as_u64())? as u32;
+                            Some((input, output))
+                        });
+                        if let Some(obj) = body_val.as_object_mut() {
+                            obj.insert(
+                                "model".to_string(),
+                                serde_json::Value::String(response_model),
+                            );
+                        }
+                        ctx.done(status.as_u16(), usage);
+                        return (status, Json(body_val)).into_response();
+                    }
+                    ctx.fail(502, request_log::ERROR_DECODE);
+                    return upstream_error("failed to decode Anthropic upstream JSON");
+                }
+                let status =
+                    StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::OK);
+                let content_type = upstream
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                let mut rewritten = false;
+                let rewritten_stream = upstream.bytes_stream().map(move |item| {
+                    item.map(|chunk| {
+                        rewrite_first_model_in_chunk(
+                            chunk,
+                            &target_model,
+                            &response_model,
+                            &mut rewritten,
+                        )
+                    })
+                });
+                let stream = LoggedBody {
+                    inner: Box::pin(rewritten_stream),
+                    ctx,
+                };
+                let mut builder = Response::builder().status(status);
+                if let Some(ct) = content_type {
+                    builder = builder.header(axum::http::header::CONTENT_TYPE, ct);
+                }
+                return builder
+                    .body(Body::from_stream(stream))
+                    .unwrap_or_else(|_| upstream_error("failed to build response"));
+            }
+
             return passthrough_response(upstream, ctx);
         }
         ProviderProtocol::OpenAiResponses => {
@@ -669,10 +1074,7 @@ async fn messages_for_provider(
         }
     };
     let upstream = client
-        .post(format!(
-            "{}/chat/completions",
-            provider.base_url.trim_end_matches('/')
-        ))
+        .post(append_api_path(&provider.base_url, "/chat/completions"))
         .bearer_auth(&provider.api_key)
         .json(&chat_req)
         .send()
@@ -1090,10 +1492,7 @@ async fn responses_for_provider(
         }
     };
     let upstream = client
-        .post(format!(
-            "{}/chat/completions",
-            provider.base_url.trim_end_matches('/')
-        ))
+        .post(append_api_path(&provider.base_url, "/chat/completions"))
         .bearer_auth(&provider.api_key)
         .json(&chat_req)
         .send()
@@ -1143,43 +1542,103 @@ fn stream_responses_response(
     ctx: LogCtx,
 ) -> impl IntoResponse {
     let response_id = format!("resp_{}", uuid::Uuid::new_v4().simple());
-    let mut state = ResponsesStreamState {
+    let state = ResponsesStreamState {
         converter: ResponsesStreamConverter::new(response_id, model, tool_meta),
         ctx,
         upstream_failed: false,
     };
-    let mut started = false;
-    let mut frame_buf = SseFrameBuffer::default();
+    let frame_buf = SseFrameBuffer::default();
+    let byte_stream = Box::pin(upstream.bytes_stream());
 
-    let byte_stream = upstream.bytes_stream();
-    let events = byte_stream.flat_map(move |chunk| {
-        let mut out = Vec::new();
-        if !started {
-            out.extend(state.converter.start());
-            started = true;
-        }
-        match chunk {
-            Ok(bytes) => {
-                for frame in frame_buf.push_chunk(&bytes) {
-                    let Some(data) = extract_sse_data(&frame) else {
-                        continue;
-                    };
-                    if data == "[DONE]" {
-                        out.extend(state.converter.finish());
-                        continue;
+    let events = stream::unfold(
+        (byte_stream, state, frame_buf, false, false),
+        |(mut byte_stream, mut state, mut frame_buf, mut started, mut done)| async move {
+            if done {
+                return None;
+            }
+            loop {
+                let mut out = Vec::new();
+                match byte_stream.next().await {
+                    Some(Ok(bytes)) => {
+                        if !started {
+                            out.extend(state.converter.start());
+                            started = true;
+                        }
+                        for frame in frame_buf.push_chunk(&bytes) {
+                            let Some(data) = extract_sse_data(&frame) else {
+                                continue;
+                            };
+                            if data == "[DONE]" {
+                                out.extend(state.converter.finish());
+                                continue;
+                            }
+                            match serde_json::from_str::<ChatCompletionChunk>(data) {
+                                Ok(parsed) => out.extend(state.converter.feed(parsed)),
+                                Err(err) => {
+                                    tracing::warn!(
+                                        "failed to decode upstream Responses ChatCompletionChunk: {err}; data={data}"
+                                    );
+                                }
+                            }
+                        }
+                        if !out.is_empty() {
+                            return Some((
+                                stream::iter(out.into_iter().map(to_responses_sse_event)),
+                                (byte_stream, state, frame_buf, started, false),
+                            ));
+                        }
                     }
-                    if let Ok(parsed) = serde_json::from_str::<ChatCompletionChunk>(data) {
-                        out.extend(state.converter.feed(parsed));
+                    Some(Err(err)) => {
+                        tracing::warn!("upstream Responses SSE stream read error: {err}");
+                        state.upstream_failed = true;
+                        if !started {
+                            out.extend(state.converter.start());
+                            started = true;
+                        }
+                        out.extend(state.converter.finish());
+                        done = true;
+                        return Some((
+                            stream::iter(out.into_iter().map(to_responses_sse_event)),
+                            (byte_stream, state, frame_buf, started, done),
+                        ));
+                    }
+                    None => {
+                        if !started {
+                            out.extend(state.converter.start());
+                            started = true;
+                        }
+                        // Flush any trailing SSE frame that lacked a final blank line
+                        // and always emit `response.completed` / `response.incomplete`
+                        // even when the upstream closes the stream without `[DONE]`.
+                        for frame in frame_buf.push_chunk(b"\n\n") {
+                            let Some(data) = extract_sse_data(&frame) else {
+                                continue;
+                            };
+                            if data == "[DONE]" {
+                                out.extend(state.converter.finish());
+                                continue;
+                            }
+                            match serde_json::from_str::<ChatCompletionChunk>(data) {
+                                Ok(parsed) => out.extend(state.converter.feed(parsed)),
+                                Err(err) => {
+                                    tracing::warn!(
+                                        "failed to decode trailing Responses ChatCompletionChunk: {err}; data={data}"
+                                    );
+                                }
+                            }
+                        }
+                        out.extend(state.converter.finish());
+                        done = true;
+                        return Some((
+                            stream::iter(out.into_iter().map(to_responses_sse_event)),
+                            (byte_stream, state, frame_buf, started, done),
+                        ));
                     }
                 }
             }
-            Err(_) => {
-                state.upstream_failed = true;
-                out.extend(state.converter.finish());
-            }
-        }
-        stream::iter(out.into_iter().map(to_responses_sse_event))
-    });
+        },
+    )
+    .flatten();
 
     Sse::new(events)
 }
@@ -1313,10 +1772,7 @@ async fn forward_openai_chat_completions(
         }
     };
     let upstream = client
-        .post(format!(
-            "{}/chat/completions",
-            provider.base_url.trim_end_matches('/')
-        ))
+        .post(append_api_path(&provider.base_url, "/chat/completions"))
         .bearer_auth(&provider.api_key)
         .header("content-type", "application/json")
         .body(bytes)
@@ -1338,7 +1794,9 @@ async fn forward_openai_chat_completions(
 
 /// Extracts the requested `model` from a passthrough JSON body for logging,
 /// resolves it against `provider` (supporting catalog models and stripping any
-/// `[1m]`/`-1m` suffix), and rewrites `model` in the forwarded body when needed.
+/// `[1m]`/`-1m` suffix), rewrites `model` when needed, and applies model-specific
+/// compatibility fixes (Gemini schema sanitization & `thought_signature`
+/// backfill, DeepSeek/Kimi `reasoning_content` fallback).
 fn normalize_passthrough_body(
     bytes: &[u8],
     provider: &super::ProviderProfile,
@@ -1347,8 +1805,106 @@ fn normalize_passthrough_body(
     if let Ok(mut val) = serde_json::from_slice::<serde_json::Value>(bytes) {
         if let Some(m) = val.get("model").and_then(|v| v.as_str()).map(str::to_string) {
             let resolved = provider.resolve_model(&m);
+            let mut modified = false;
             if resolved != m {
                 val["model"] = serde_json::Value::String(resolved.clone());
+                modified = true;
+            }
+            if is_gemini_model(&resolved) {
+                if let Some(tools) = val
+                    .get_mut("tools")
+                    .and_then(serde_json::Value::as_array_mut)
+                {
+                    for tool in tools {
+                        if let Some(func) = tool
+                            .get_mut("function")
+                            .and_then(serde_json::Value::as_object_mut)
+                        {
+                            if let Some(params) = func.remove("parameters") {
+                                func.insert("parameters".to_string(), sanitize_gemini_schema(params));
+                                modified = true;
+                            }
+                        }
+                    }
+                }
+                if let Some(messages) = val
+                    .get_mut("messages")
+                    .and_then(serde_json::Value::as_array_mut)
+                {
+                    for msg in messages {
+                        if msg.get("role").and_then(serde_json::Value::as_str) != Some("assistant") {
+                            continue;
+                        }
+                        if let Some(calls) = msg
+                            .get_mut("tool_calls")
+                            .and_then(serde_json::Value::as_array_mut)
+                        {
+                            for call in calls {
+                                let Some(call_obj) = call.as_object_mut() else {
+                                    continue;
+                                };
+                                let has_sig = call_obj
+                                    .get("thought_signature")
+                                    .and_then(serde_json::Value::as_str)
+                                    .is_some_and(|s| !s.is_empty())
+                                    || call_obj
+                                        .get("extra_content")
+                                        .and_then(|v| v.pointer("/google/thought_signature"))
+                                        .and_then(serde_json::Value::as_str)
+                                        .is_some_and(|s| !s.is_empty());
+                                if !has_sig {
+                                    let id = call_obj
+                                        .get("id")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("");
+                                    let sig = kept_signature(id).unwrap_or_else(|| {
+                                        SKIP_THOUGHT_SIGNATURE_VALIDATOR.to_string()
+                                    });
+                                    call_obj.insert(
+                                        "thought_signature".to_string(),
+                                        serde_json::Value::String(sig.clone()),
+                                    );
+                                    if let Ok(extra) = serde_json::to_value(
+                                        GoogleExtraContent::from_signature(sig),
+                                    ) {
+                                        call_obj.insert("extra_content".to_string(), extra);
+                                    }
+                                    modified = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if requires_reasoning_on_tool_calls(&resolved) {
+                if let Some(messages) = val
+                    .get_mut("messages")
+                    .and_then(serde_json::Value::as_array_mut)
+                {
+                    for msg in messages {
+                        let is_assistant =
+                            msg.get("role").and_then(serde_json::Value::as_str) == Some("assistant");
+                        let has_calls = msg
+                            .get("tool_calls")
+                            .and_then(serde_json::Value::as_array)
+                            .is_some_and(|c| !c.is_empty());
+                        let missing_reasoning = msg
+                            .get("reasoning_content")
+                            .and_then(serde_json::Value::as_str)
+                            .is_none_or(|s| s.is_empty());
+                        if is_assistant && has_calls && missing_reasoning {
+                            if let Some(obj) = msg.as_object_mut() {
+                                obj.insert(
+                                    "reasoning_content".to_string(),
+                                    serde_json::Value::String(" ".to_string()),
+                                );
+                                modified = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if modified {
                 if let Ok(reencoded) = serde_json::to_vec(&val) {
                     return (resolved, bytes::Bytes::from(reencoded));
                 }
@@ -1396,7 +1952,7 @@ mod tests {
     #[tokio::test]
     async fn mapped_requests_reach_upstream_and_preserve_response_aliases() {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(16);
-        let upstream=Router::new().route("/chat/completions",post(move |Json(body): Json<Value>| {
+        let upstream=Router::new().route("/v1/chat/completions",post(move |Json(body): Json<Value>| {
             let tx=tx.clone();
             async move {
                 tx.send(body["model"].as_str().unwrap().to_string()).await.unwrap();
@@ -1476,7 +2032,7 @@ mod tests {
     async fn picked_catalog_models_route_to_their_upstream() {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(16);
         let upstream = Router::new().route(
-            "/chat/completions",
+            "/v1/chat/completions",
             post(move |Json(body): Json<Value>| {
                 let tx = tx.clone();
                 async move {
@@ -1518,7 +2074,7 @@ mod tests {
     #[tokio::test]
     async fn desktop_accepts_disabled_thinking_and_standard_sampling_fields() {
         let upstream = Router::new().route(
-            "/chat/completions",
+            "/v1/chat/completions",
             post(|Json(body): Json<Value>| async move {
                 Json(json!({
                     "id": "chat-test",
@@ -1578,7 +2134,7 @@ mod tests {
     async fn codex_responses_endpoint_translates_to_chat_completions_and_back() {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Value>(16);
         let upstream = Router::new().route(
-            "/chat/completions",
+            "/v1/chat/completions",
             post(move |Json(body): Json<Value>| {
                 let tx = tx.clone();
                 async move {
@@ -1848,7 +2404,7 @@ mod tests {
     #[tokio::test]
     async fn converter_preserves_upstream_rate_limit_status_code() {
         let upstream = Router::new().route(
-            "/chat/completions",
+            "/v1/chat/completions",
             post(|| async {
                 (
                     StatusCode::TOO_MANY_REQUESTS,
@@ -1900,5 +2456,327 @@ mod tests {
         );
         assert!(normalize_proxy_url("ftp://127.0.0.1:21").is_err());
         assert!(normalize_proxy_url("not-a-url").is_err());
+    }
+
+    #[test]
+    fn append_api_path_normalizes_root_v1_and_full_endpoint() {
+        assert_eq!(
+            append_api_path("https://relay.example.com", "/chat/completions"),
+            "https://relay.example.com/v1/chat/completions"
+        );
+        assert_eq!(
+            append_api_path("https://relay.example.com/", "/chat/completions"),
+            "https://relay.example.com/v1/chat/completions"
+        );
+        assert_eq!(
+            append_api_path("https://open.bigmodel.cn/api/paas/v4", "/chat/completions"),
+            "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+        );
+        assert_eq!(
+            append_api_path(
+                "https://relay.example.com/v1/chat/completions",
+                "/chat/completions"
+            ),
+            "https://relay.example.com/v1/chat/completions"
+        );
+    }
+
+    #[tokio::test]
+    async fn codex_responses_stream_completes_cleanly_on_eof_without_done_marker() {
+        let upstream = Router::new().route(
+            "/v1/chat/completions",
+            post(|Json(body): Json<Value>| async move {
+                let chunk = json!({
+                    "id": "chat-eof-1",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": body["model"],
+                    "choices": [{
+                        "index": 0,
+                        "delta": {"role": "assistant", "content": "trailing chunk without done"},
+                        "finish_reason": "stop"
+                    }]
+                });
+                // Deliberately omit trailing blank line and `data: [DONE]`
+                (
+                    [("content-type", "text/event-stream")],
+                    format!("data: {chunk}"),
+                )
+                    .into_response()
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let p = provider(format!("http://{}", listener.local_addr().unwrap()));
+        let task = tokio::spawn(async move {
+            axum::serve(listener, upstream).await.unwrap();
+        });
+        let state = AppState::new();
+
+        let req = json!({
+            "model": "main",
+            "input": [{"type": "message", "role": "user", "content": "hi"}],
+            "stream": true
+        });
+        let response = responses_for_provider(state, "codex", req, p).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(text.contains("event: response.created"), "got: {text}");
+        assert!(text.contains("trailing chunk without done"), "got: {text}");
+        assert!(text.contains("event: response.completed"), "got: {text}");
+
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn test_connection_falls_back_to_v1_models_for_root_base_url() {
+        let upstream = Router::new().route(
+            "/v1/models",
+            get(|| async { Json(json!({"object": "list", "data": [{"id": "deepseek-chat"}]})) }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            axum::serve(listener, upstream).await.unwrap();
+        });
+
+        let latency = super::super::providers::test_connection(&base_url, "test-key").await;
+        assert!(latency.is_ok(), "expected /v1/models check to succeed: {latency:?}");
+
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn native_anthropic_rectifies_thinking_signature_400_and_retries() {
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let attempts_clone = attempts.clone();
+        let upstream = Router::new().route(
+            "/v1/messages",
+            post(move |Json(body): Json<Value>| {
+                let attempts = attempts_clone.clone();
+                async move {
+                    let n = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if n == 0 {
+                        assert!(body["messages"][0]["content"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|b| b["type"] == "thinking"));
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({
+                                "type": "error",
+                                "error": {
+                                    "type": "invalid_request_error",
+                                    "message": "Invalid signature in thinking block"
+                                }
+                            })),
+                        )
+                            .into_response();
+                    }
+                    // Rectified retry must have stripped historical thinking blocks.
+                    assert!(body["messages"][0]["content"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|b| b["type"] != "thinking"));
+                    Json(json!({
+                        "id": "msg_rectified",
+                        "type": "message",
+                        "role": "assistant",
+                        "model": body["model"],
+                        "content": [{"type": "text", "text": "recovered"}],
+                        "stop_reason": "end_turn"
+                    }))
+                    .into_response()
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut p = provider(format!("http://{}", listener.local_addr().unwrap()));
+        p.protocol = "anthropic".into();
+        p.sonnet_model = Some("claude-sonnet-4-5".into());
+        let task = tokio::spawn(async move {
+            axum::serve(listener, upstream).await.unwrap();
+        });
+        let state = AppState::new();
+
+        let raw_req = json!({
+            "model": claude_desktop_models::SONNET,
+            "max_tokens": 1024,
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "thinking", "thinking": "old thought", "signature": "stale-sig"},
+                        {"type": "text", "text": "prior"}
+                    ]
+                },
+                {"role": "user", "content": "continue"}
+            ]
+        });
+        let resp = messages_for_provider(state, &HeaderMap::new(), raw_req, false, p).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["content"][0]["text"], "recovered");
+
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn native_anthropic_retries_with_bearer_and_rewrites_desktop_model_alias() {
+        let upstream = Router::new().route(
+            "/v1/messages",
+            post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if auth != "Bearer sk-relay" {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({"type": "error", "error": {"type": "authentication_error", "message": "need bearer"}})),
+                    )
+                        .into_response();
+                }
+                if body["stream"] == true {
+                    let start = json!({
+                        "type": "message_start",
+                        "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": body["model"], "content": []}
+                    });
+                    (
+                        [("content-type", "text/event-stream")],
+                        format!("event: message_start\ndata: {start}\n\n"),
+                    )
+                        .into_response()
+                } else {
+                    Json(json!({
+                        "id": "msg_1",
+                        "type": "message",
+                        "role": "assistant",
+                        "model": body["model"],
+                        "content": [{"type": "text", "text": "ok"}],
+                        "stop_reason": "end_turn"
+                    }))
+                    .into_response()
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut p = provider(format!("http://{}", listener.local_addr().unwrap()));
+        p.protocol = "anthropic".into();
+        p.api_key = "sk-relay".into();
+        p.models = vec!["claude-sonnet-4-5".into()];
+        let task = tokio::spawn(async move {
+            axum::serve(listener, upstream).await.unwrap();
+        });
+        let state = AppState::new();
+
+        // Non-streaming Desktop request should rewrite `claude-sonnet-4-5` back to `claude-sonnet-5-r2`.
+        let resp = messages_for_provider(
+            state.clone(),
+            &HeaderMap::new(),
+            request("claude-sonnet-5-r2", false),
+            true,
+            p.clone(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["model"], "claude-sonnet-5-r2");
+
+        // Streaming Desktop request should also rewrite `message_start` model alias.
+        let resp = messages_for_provider(
+            state,
+            &HeaderMap::new(),
+            request("claude-sonnet-5-r2", true),
+            true,
+            p,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(text.contains("\"model\":\"claude-sonnet-5-r2\""), "got: {text}");
+
+        task.abort();
+    }
+
+    #[test]
+    fn estimate_input_tokens_ignores_base64_image_bloat() {
+        let huge_base64 = "A".repeat(400_000);
+        let payload = serde_json::to_vec(&json!({
+            "model": "claude-sonnet-5",
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "describe this screenshot"},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": huge_base64}}
+                ]
+            }]
+        }))
+        .unwrap();
+        let tokens = estimate_input_tokens(&payload);
+        assert!(tokens >= 1600 && tokens < 2500, "unexpected estimate: {tokens}");
+    }
+
+    #[test]
+    fn normalize_passthrough_body_sanitizes_gemini_and_backfills_deepseek() {
+        let mut p = provider("https://example.com".into());
+        p.models = vec!["gemini-2.5-pro".into(), "deepseek-reasoner".into()];
+
+        let gemini_body = serde_json::to_vec(&json!({
+            "model": "gemini-2.5-pro",
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "fetch",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "url": {"type": ["string", "null"], "format": "uri"}
+                        }
+                    }
+                }
+            }],
+            "messages": [{
+                "role": "assistant",
+                "tool_calls": [{"id": "call_pass_1", "type": "function", "function": {"name": "fetch", "arguments": "{}"}}]
+            }]
+        }))
+        .unwrap();
+
+        let (resolved, out) = normalize_passthrough_body(&gemini_body, &p);
+        assert_eq!(resolved, "gemini-2.5-pro");
+        let parsed: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(parsed["tools"][0]["function"]["parameters"]["properties"]["url"]["type"], "string");
+        assert!(parsed["tools"][0]["function"]["parameters"]["properties"]["url"].get("format").is_none());
+        assert_eq!(
+            parsed["messages"][0]["tool_calls"][0]["thought_signature"],
+            SKIP_THOUGHT_SIGNATURE_VALIDATOR
+        );
+
+        let ds_body = serde_json::to_vec(&json!({
+            "model": "deepseek-reasoner",
+            "messages": [{
+                "role": "assistant",
+                "tool_calls": [{"id": "call_ds_1", "type": "function", "function": {"name": "Read", "arguments": "{}"}}]
+            }]
+        }))
+        .unwrap();
+        let (_, ds_out) = normalize_passthrough_body(&ds_body, &p);
+        let ds_parsed: Value = serde_json::from_slice(&ds_out).unwrap();
+        assert_eq!(ds_parsed["messages"][0]["reasoning_content"], " ");
     }
 }

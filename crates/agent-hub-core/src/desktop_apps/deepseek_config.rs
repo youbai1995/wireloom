@@ -13,7 +13,7 @@
 
 use crate::config_inject::backup_before_edit;
 use crate::desktop_apps::claude_desktop_models::strip_one_m;
-use crate::proxy::{self, ProviderProfile};
+use crate::proxy::{self, ProviderProfile, ProviderProtocol};
 use anyhow::Context;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -294,10 +294,17 @@ fn build_pi_ai_block(provider: &ProviderProfile, port: u16) -> String {
         ));
     }
 
+    let pi_ai_api = match provider.protocol_kind() {
+        ProviderProtocol::OpenAiChat => "openai-completions",
+        ProviderProtocol::OpenAiResponses => "openai-responses",
+        ProviderProtocol::Anthropic => "anthropic-messages",
+    };
+
     format!(
-        "- id: llm-pi-ai\n  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n  config:\n    providers:\n      agent-hub:\n        displayName: {}\n        apiKeyEnv: {}\n        api: openai-completions\n        baseURL: {}\n        streamIdleTimeoutMs: {}\n        headers:\n          Authorization: \"Bearer agent-hub-managed\"\n        models:\n{}\n",
+        "- id: llm-pi-ai\n  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n  config:\n    providers:\n      agent-hub:\n        displayName: {}\n        apiKeyEnv: {}\n        api: {}\n        baseURL: {}\n        streamIdleTimeoutMs: {}\n        headers:\n          Authorization: \"Bearer agent-hub-managed\"\n        models:\n{}\n",
         yaml_quote(&display_name),
         yaml_quote(DSH_KEY_REF),
+        pi_ai_api,
         yaml_quote(&url),
         DSH_IDLE_TIMEOUT_MS,
         model_entries.join("\n")
@@ -629,5 +636,15 @@ mod tests {
         assert_eq!(restored, template);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_pi_ai_block_matches_provider_protocol() {
+        let mut p = sample_provider();
+        assert!(build_pi_ai_block(&p, 18999).contains("api: openai-completions"));
+        p.protocol = "openai_responses".into();
+        assert!(build_pi_ai_block(&p, 18999).contains("api: openai-responses"));
+        p.protocol = "anthropic".into();
+        assert!(build_pi_ai_block(&p, 18999).contains("api: anthropic-messages"));
     }
 }

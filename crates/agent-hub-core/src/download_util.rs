@@ -11,9 +11,10 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 const MIN_SIZE_FOR_SPLIT: u64 = 8 * 1024 * 1024; // below this, splitting isn't worth the overhead
 const CONNECTIONS: u64 = 4;
 
-/// Default unified GitHub mirror repository maintained for WireLoom.
+/// Default unified GitHub mirror repository maintained for WireLoom and
+/// standalone community downloads.
 /// Overridable via the `WIRELOOM_MIRROR_REPO` environment variable.
-pub const DEFAULT_WIRELOOM_MIRROR_REPO: &str = "youbai1995/wireloom-mirrors";
+pub const DEFAULT_WIRELOOM_MIRROR_REPO: &str = "youbai1995/ai-agent-mirrors";
 
 /// Domestic GitHub Release acceleration prefixes tried before raw `github.com`
 /// so large (90–250 MB) release assets don't stall or reset on mainland China
@@ -404,7 +405,7 @@ mod tests {
 
     #[test]
     fn expands_github_release_url_with_ghproxy_candidates() {
-        let raw = "https://github.com/youbai1995/wireloom-mirrors/releases/download/v1.0.0/Antigravity-x64.exe";
+        let raw = "https://github.com/youbai1995/ai-agent-mirrors/releases/download/v1.0.0/Antigravity-x64.exe";
         let candidates = github_release_candidate_urls(raw);
         assert!(candidates.len() >= 3);
         assert!(candidates

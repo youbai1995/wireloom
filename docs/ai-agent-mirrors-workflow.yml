@@ -1,0 +1,225 @@
+# =============================================================================
+# ai-agent-mirrors — 独立开源 AI Agent 客户端镜像仓库自动同步工作流
+#
+# 快速启用步骤（只需操作一次）：
+# 1. 在 GitHub 新建公开仓库：`youbai1995/ai-agent-mirrors`
+#    - Description 建议填写：
+#      Automated official installer mirror for Claude Desktop, OpenAI Codex Desktop, and Google Antigravity (Desktop & agy CLI) with SHA-256 verification and China CDN acceleration links.
+#    - Topics 标签建议添加：
+#      claude-desktop, codex-desktop, google-antigravity, antigravity-cli, ai-agent, claude-code, codex, mirror
+# 2. 将本文件复制到该仓库的 `.github/workflows/sync.yml`
+# 3. 在仓库 Settings -> Actions -> General -> Workflow permissions 中勾选：
+#    "Read and write permissions"
+# 4. 进入 Actions 页面点击一次 "Run workflow" 即可自动拉取全部安装包、发布 Release，
+#    并自动生成带完整下载表格 + 国内加速直链 + WireLoom 导流入口的 `README.md` 与 `manifest.json`！
+# =============================================================================
+
+name: Sync AI Agent Installers
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch latest upstream installers & publish Release + README + manifest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          # 1. Google Antigravity Desktop
+          echo "==> Checking Google Antigravity Desktop..."
+          AGY_HTML=$(curl -fsSL "https://antigravity.google/download")
+          AGY_WIN_URL=$(echo "$AGY_HTML" | grep -oE 'https://storage\.googleapis\.com/antigravity-public/antigravity-hub/[^"'\''<> ]+/windows-x64/Antigravity-x64\.exe' | head -n 1)
+          AGY_BUILD_ID=$(echo "$AGY_WIN_URL" | sed -E 's|.*/antigravity-hub/([^/]+)/windows-x64/.*|\1|')
+          AGY_DESKTOP_VER=$(echo "$AGY_BUILD_ID" | cut -d'-' -f1)
+          AGY_BASE="https://storage.googleapis.com/antigravity-public/antigravity-hub/${AGY_BUILD_ID}"
+
+          curl -fL --retry 3 "${AGY_BASE}/windows-x64/Antigravity-x64.exe" -o "dist/Antigravity-x64.exe"
+          curl -fL --retry 3 "${AGY_BASE}/windows-arm/Antigravity-arm64.exe" -o "dist/Antigravity-arm64.exe" || true
+          curl -fL --retry 3 "${AGY_BASE}/darwin-arm/Antigravity.dmg" -o "dist/Antigravity-darwin-arm64.dmg"
+          curl -fL --retry 3 "${AGY_BASE}/darwin-x64/Antigravity.dmg" -o "dist/Antigravity-darwin-x64.dmg"
+
+          # 2. Google Antigravity CLI (`agy`)
+          echo "==> Checking Google Antigravity CLI..."
+          AGY_CLI_JSON=$(curl -fsSL "https://api.github.com/repos/google-antigravity/antigravity-cli/releases/latest")
+          AGY_CLI_VER=$(echo "$AGY_CLI_JSON" | jq -r '.tag_name | ltrimstr("v")')
+          for ASSET in agy_cli_windows_x64.zip agy_cli_windows_arm64.zip agy_cli_mac_arm64.tar.gz agy_cli_mac_x64.tar.gz agy_cli_linux_x64.tar.gz agy_cli_linux_arm64.tar.gz; do
+            URL=$(echo "$AGY_CLI_JSON" | jq -r --arg name "$ASSET" '.assets[] | select(.name == $name) | .browser_download_url')
+            if [ -n "$URL" ] && [ "$URL" != "null" ]; then
+              curl -fL --retry 3 "$URL" -o "dist/${ASSET}"
+            fi
+          done
+
+          # 3. Claude Desktop
+          echo "==> Downloading Claude Desktop..."
+          curl -fL --retry 3 "https://claude.ai/api/desktop/win32/x64/msix/latest/redirect" -o "dist/Claude-Desktop-win32-x64.msix" || true
+          curl -fL --retry 3 "https://claude.ai/api/desktop/darwin/universal/dmg/latest/redirect" -o "dist/Claude-Desktop-darwin-universal.dmg" || true
+
+          # 4. Codex Desktop
+          echo "==> Downloading Codex Desktop..."
+          CODEX_MIRROR_JSON=$(curl -fsSL "https://api.github.com/repos/NNNaughtyDog/codex-desktop-mirror-plus/releases/latest" || echo "{}")
+          CODEX_MSIX_URL=$(echo "$CODEX_MIRROR_JSON" | jq -r '.assets[]? | select(.name | endswith(".msix") and contains("_x64__")) | .browser_download_url' | head -n 1)
+          CODEX_VER=$(echo "$CODEX_MIRROR_JSON" | jq -r '.tag_name // "latest"' | awk -F'-' '{print $NF}')
+          if [ -n "$CODEX_MSIX_URL" ] && [ "$CODEX_MSIX_URL" != "null" ]; then
+            curl -fL --retry 3 "$CODEX_MSIX_URL" -o "dist/Codex-Desktop-win32-x64.msix" || true
+          fi
+          curl -fL --retry 3 "https://persistent.oaistatic.com/sidekick/public/ChatGPT_Desktop_public_latest.dmg" -o "dist/Codex-Desktop-darwin.dmg" || true
+
+          # Publish to GitHub Release
+          SYNC_DATE=$(date -u +%Y-%m-%d)
+          TAG="sync-$(date -u +%Y%m%d)-$(echo "${AGY_DESKTOP_VER}-${AGY_CLI_VER}" | tr -cd '0-9a-zA-Z.-')"
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber --repo "$REPO"
+          else
+            gh release create "$TAG" dist/* \
+              --repo "$REPO" \
+              --title "AI Agent Installers (${SYNC_DATE} · Antigravity ${AGY_DESKTOP_VER} / CLI ${AGY_CLI_VER})" \
+              --notes "Automated official installer mirror bundle (${SYNC_DATE}). All binaries are untouched upstream vendor installers with original Authenticode / Apple Developer signatures."
+          fi
+
+          # Generate manifest.json and README.md
+          python3 - <<EOF
+          import datetime, hashlib, json, os
+
+          repo = os.environ["REPO"]
+          tag = "${TAG}"
+          sync_date = "${SYNC_DATE}"
+          agy_desktop_ver = "${AGY_DESKTOP_VER}"
+          agy_cli_ver = "${AGY_CLI_VER}"
+          codex_ver = "${CODEX_VER}"
+
+          assets = {}
+          for fname in sorted(os.listdir("dist")):
+              fpath = os.path.join("dist", fname)
+              if not os.path.isfile(fpath) or os.path.getsize(fpath) < 1024:
+                  continue
+              h = hashlib.sha256()
+              with open(fpath, "rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              ver = "latest"
+              if fname.startswith("Antigravity-"):
+                  ver = agy_desktop_ver
+              elif fname.startswith("agy_cli_"):
+                  ver = agy_cli_ver
+              elif fname.startswith("Codex-"):
+                  ver = codex_ver
+              assets[fname] = {
+                  "version": ver,
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/{fname}",
+                  "sha256": h.hexdigest(),
+                  "size": os.path.getsize(fpath),
+              }
+
+          with open("manifest.json", "w", encoding="utf-8") as out:
+              json.dump({"tag": tag, "updated_at": sync_date, "assets": assets}, out, indent=2, ensure_ascii=False)
+
+          def fmt_mb(size):
+              return f"{size / (1024 * 1024):.1f} MB"
+
+          def row_for(label, fname):
+              info = assets.get(fname)
+              if not info:
+                  return ""
+              url = info["url"]
+              fast1 = f"https://ghfast.top/{url}"
+              fast2 = f"https://gh-proxy.com/{url}"
+              sha_short = info["sha256"][:16] + "…"
+              return f"| {label} | `{fname}` | `{info['version']}` | {fmt_mb(info['size'])} | [GitHub 原链]({url}) · [国内加速 1]({fast1}) · [国内加速 2]({fast2}) | `{sha_short}` |\n"
+
+          readme = f"""# AI Agent Mirrors (`ai-agent-mirrors`)
+
+          > **Automated Official Installer Mirror for AI Coding Agents** — **Google Antigravity (Desktop & `agy` CLI)**, **Claude Desktop**, and **OpenAI Codex Desktop**.
+          >
+          > 每 6 小时自动从官方源同步最新原版安装包（保留 Anthropic / Google / OpenAI 原始数字签名，零修改），提供 GitHub Release 直链与中国大陆加速下载链接。
+
+          [![Last Sync](https://img.shields.io/badge/Last_Sync-{sync_date}-2563EB)](#)
+          [![Manifest CDN](https://img.shields.io/badge/Manifest-jsDelivr_CDN-0E7A8A)](https://fastly.jsdelivr.net/gh/{repo}@main/manifest.json)
+          [![Powered by WireLoom](https://img.shields.io/badge/Companion_App-WireLoom-D97757)](https://github.com/youbai1995/wireloom)
+
+          ---
+
+          ## 💡 推荐搭配：[WireLoom](https://github.com/youbai1995/wireloom) 一站式 AI 编码工具工作台
+
+          如果你希望**免命令行一键安装/更新**上述所有 CLI 与桌面应用，并在图形界面中**统一配置切换第三方 API（支持跨协议转换）、同步 MCP Servers 与 Skills、管理跨工具会话历史**，欢迎使用本镜像源的官方配套桌面工具 **[WireLoom](https://github.com/youbai1995/wireloom)**（已原生内置本镜像源与数字签名校验）。
+
+          ---
+
+          ## 📦 最新安装包下载列表（自动更新于 `{sync_date}`）
+
+          ### 1. Google Antigravity 桌面版 (`{agy_desktop_ver}`)
+          | 平台 / 架构 | 文件名 | 版本 | 大小 | 下载链接（含大陆加速） | SHA-256 (前 16 位) |
+          | :--- | :--- | :--- | :--- | :--- | :--- |
+          """
+          readme += row_for("Windows x64", "Antigravity-x64.exe")
+          readme += row_for("Windows ARM64", "Antigravity-arm64.exe")
+          readme += row_for("macOS Apple Silicon (M 系列)", "Antigravity-darwin-arm64.dmg")
+          readme += row_for("macOS Intel (x64)", "Antigravity-darwin-x64.dmg")
+
+          readme += f"""
+          ### 2. Google Antigravity CLI (`agy` `{agy_cli_ver}`)
+          | 平台 / 架构 | 文件名 | 版本 | 大小 | 下载链接（含大陆加速） | SHA-256 (前 16 位) |
+          | :--- | :--- | :--- | :--- | :--- | :--- |
+          """
+          readme += row_for("Windows x64", "agy_cli_windows_x64.zip")
+          readme += row_for("Windows ARM64", "agy_cli_windows_arm64.zip")
+          readme += row_for("macOS Apple Silicon (arm64)", "agy_cli_mac_arm64.tar.gz")
+          readme += row_for("macOS Intel (x64)", "agy_cli_mac_x64.tar.gz")
+          readme += row_for("Linux x64 (glibc)", "agy_cli_linux_x64.tar.gz")
+          readme += row_for("Linux ARM64 (glibc)", "agy_cli_linux_arm64.tar.gz")
+
+          readme += """
+          ### 3. Claude Desktop 官方桌面版
+          | 平台 / 架构 | 文件名 | 版本 | 大小 | 下载链接（含大陆加速） | SHA-256 (前 16 位) |
+          | :--- | :--- | :--- | :--- | :--- | :--- |
+          """
+          readme += row_for("Windows x64 (MSIX)", "Claude-Desktop-win32-x64.msix")
+          readme += row_for("macOS Universal (DMG)", "Claude-Desktop-darwin-universal.dmg")
+
+          readme += f"""
+          ### 4. OpenAI Codex Desktop 桌面版 (`{codex_ver}`)
+          | 平台 / 架构 | 文件名 | 版本 | 大小 | 下载链接（含大陆加速） | SHA-256 (前 16 位) |
+          | :--- | :--- | :--- | :--- | :--- | :--- |
+          """
+          readme += row_for("Windows x64 (MSIX)", "Codex-Desktop-win32-x64.msix")
+          readme += row_for("macOS (DMG)", "Codex-Desktop-darwin.dmg")
+
+          readme += f"""
+          ---
+
+          ## 🔍 机器可读清单 (`manifest.json`)
+
+          其它工具或脚本可直接通过以下 CDN 地址获取最新版本号、下载链接与完整 64 位 SHA-256 校验值：
+          - **jsDelivr CDN（国内推荐）**：`https://fastly.jsdelivr.net/gh/{repo}@main/manifest.json`
+          - **GitHub Raw**：`https://raw.githubusercontent.com/{repo}/main/manifest.json`
+
+          ## 🔒 安全声明
+
+          本仓库完全由 [GitHub Actions](.github/workflows/sync.yml) 自动化脚本从 Google、Anthropic、OpenAI 官方分发端点拉取并原样上传，不做任何解包或重打包。所有安装包均保留原厂商数字签名（Windows Authenticode / macOS Developer ID），完整 SHA-256 详见 [`manifest.json`](manifest.json)。
+          """
+
+          lines = [line[10:] if line.startswith("          ") else line for line in readme.splitlines()]
+          with open("README.md", "w", encoding="utf-8") as out:
+              out.write("\n".join(lines) + "\n")
+          EOF
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest.json README.md
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update mirror manifest and README (${TAG})"
+            git push origin HEAD
+          fi

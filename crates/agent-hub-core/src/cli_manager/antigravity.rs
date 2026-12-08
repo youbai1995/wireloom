@@ -505,11 +505,37 @@ impl AntigravityTool {
             message: "正在解析 Antigravity CLI 最新版本（优先 GitHub 官方 Release）...".to_string(),
         });
 
-        let clients = candidate_http_clients();
+        let clients = crate::download_util::candidate_http_clients(180);
+        let mirror_repo = crate::download_util::mirror_repo();
+        let asset_names = github_asset_name()
+            .map(|n| vec![n])
+            .unwrap_or_default();
         let mut resolved: Option<(reqwest::Client, ResolvedCliArtifact)> = None;
         let mut resolve_errors = Vec::new();
 
         'outer: for (net_label, client) in &clients {
+            if !asset_names.is_empty() {
+                if let Ok(m) = crate::download_util::resolve_github_mirror_asset(
+                    client,
+                    &mirror_repo,
+                    &asset_names,
+                )
+                .await
+                {
+                    if let Some(sha256) = m.sha256 {
+                        resolved = Some((
+                            client.clone(),
+                            ResolvedCliArtifact {
+                                version: m.version,
+                                url: m.url,
+                                integrity: IntegrityCheck::Sha256Hex(sha256),
+                                source_label: "WireLoom 统一镜像源",
+                            },
+                        ));
+                        break 'outer;
+                    }
+                }
+            }
             match resolve_via_github(client).await {
                 Ok(art) => {
                     resolved = Some((client.clone(), art));
@@ -546,62 +572,73 @@ impl AntigravityTool {
             }
         }
 
-        let _ = progress.send(InstallProgress {
-            tool_id: self.id(),
-            message: format!(
-                "正在从{}下载 Antigravity CLI {version}...",
-                artifact.source_label
-            ),
-        });
-
         let tool_root = crate::tools_dir()?.join("antigravity");
         std::fs::create_dir_all(&tool_root)?;
         let staging_dir = tool_root.join(format!(".partial-{version}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&staging_dir)?;
         let temp_archive = staging_dir.join("payload.bin");
 
-        let progress_sink = progress.clone();
-        let last_percent = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(-1));
-        let dl_res = crate::download_util::download_parallel(
-            &client,
-            &artifact.url,
-            &temp_archive,
-            move |done, total| {
-                if let Some(total) = total.filter(|t| *t > 0) {
-                    let pct = ((done * 100) / total) as i64;
-                    if last_percent.swap(pct, std::sync::atomic::Ordering::Relaxed) != pct {
-                        let _ = progress_sink.send(InstallProgress {
-                            tool_id: "antigravity",
-                            message: format!(
-                                "下载中 {pct}% ({}MB / {}MB)",
-                                done / 1048576,
-                                total / 1048576
-                            ),
-                        });
+        let candidate_urls = crate::download_util::github_release_candidate_urls(&artifact.url);
+        let mut dl_errors = Vec::new();
+        let mut downloaded_bytes: Option<Vec<u8>> = None;
+
+        for (url_label, candidate_url) in &candidate_urls {
+            let _ = progress.send(InstallProgress {
+                tool_id: self.id(),
+                message: format!(
+                    "正在从 {} ({}) 下载 Antigravity CLI {version}...",
+                    artifact.source_label, url_label
+                ),
+            });
+            let progress_sink = progress.clone();
+            let last_percent = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(-1));
+            let dl_res = crate::download_util::download_parallel(
+                &client,
+                candidate_url,
+                &temp_archive,
+                move |done, total| {
+                    if let Some(total) = total.filter(|t| *t > 0) {
+                        let pct = ((done * 100) / total) as i64;
+                        if last_percent.swap(pct, std::sync::atomic::Ordering::Relaxed) != pct {
+                            let _ = progress_sink.send(InstallProgress {
+                                tool_id: "antigravity",
+                                message: format!(
+                                    "下载中 {pct}% ({}MB / {}MB)",
+                                    done / 1048576,
+                                    total / 1048576
+                                ),
+                            });
+                        }
                     }
+                },
+            )
+            .await;
+
+            match dl_res {
+                Ok(()) => match std::fs::read(&temp_archive) {
+                    Ok(bytes) => {
+                        let _ = std::fs::remove_file(&temp_archive);
+                        match verify_integrity(&bytes, &artifact.integrity) {
+                            Ok(()) => {
+                                downloaded_bytes = Some(bytes);
+                                break;
+                            }
+                            Err(e) => dl_errors.push(format!("{url_label} 校验未通过: {e}")),
+                        }
+                    }
+                    Err(e) => dl_errors.push(format!("{url_label} 读取失败: {e}")),
+                },
+                Err(e) => {
+                    let _ = std::fs::remove_file(&temp_archive);
+                    dl_errors.push(format!("{url_label}: {e}"));
                 }
-            },
-        )
-        .await;
-
-        if let Err(err) = dl_res {
-            let _ = std::fs::remove_dir_all(&staging_dir);
-            return Err(err);
-        }
-
-        let bytes = match std::fs::read(&temp_archive) {
-            Ok(b) => b,
-            Err(err) => {
-                let _ = std::fs::remove_dir_all(&staging_dir);
-                return Err(err.into());
             }
-        };
-        let _ = std::fs::remove_file(&temp_archive);
-
-        if let Err(err) = verify_integrity(&bytes, &artifact.integrity) {
-            let _ = std::fs::remove_dir_all(&staging_dir);
-            return Err(err);
         }
+
+        let Some(bytes) = downloaded_bytes else {
+            let _ = std::fs::remove_dir_all(&staging_dir);
+            anyhow::bail!("下载 Antigravity CLI 失败（{}）", dl_errors.join("；"));
+        };
 
         let _ = progress.send(InstallProgress {
             tool_id: self.id(),

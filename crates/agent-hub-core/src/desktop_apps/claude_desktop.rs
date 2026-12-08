@@ -90,53 +90,72 @@ async fn download_installer(sink: &ProgressSink, mirror: Option<&str>) -> anyhow
     std::fs::create_dir_all(&dir)?;
     let dest = dir.join(format!("{}.{}", uuid::Uuid::new_v4(), extension));
     let partial = dest.with_extension("partial");
-    let client = reqwest::Client::builder()
-        .user_agent("agent-hub-desktop-installer")
-        .connect_timeout(std::time::Duration::from_secs(8))
-        .timeout(std::time::Duration::from_secs(900))
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 8 || attempt.url().scheme() != "https" {
-                attempt.stop()
-            } else {
-                attempt.follow()
+    let clients = crate::download_util::candidate_http_clients(900);
+    let mirror_repo = crate::download_util::mirror_repo();
+    let mirror_assets: &[&str] = if cfg!(windows) {
+        &["Claude-Desktop-win32-x64.msix", "Claude.msix"]
+    } else {
+        &["Claude-Desktop-darwin-universal.dmg", "Claude.dmg"]
+    };
+
+    let mut candidate_sources: Vec<(String, String)> = Vec::new();
+    if let Some(url) = mirror {
+        candidate_sources.push(("备用地址".to_string(), url.to_string()));
+    }
+    for (_, client) in &clients {
+        if let Ok(asset) =
+            crate::download_util::resolve_github_mirror_asset(client, &mirror_repo, mirror_assets)
+                .await
+        {
+            for (lbl, u) in crate::download_util::github_release_candidate_urls(&asset.url) {
+                candidate_sources.push((format!("镜像源 ({lbl})"), u));
             }
-        }))
-        .build()?;
+            break;
+        }
+    }
+    candidate_sources.push(("官网".to_string(), official.to_string()));
+
     let mut errors = Vec::new();
-    for (label, url) in
-        std::iter::once(("官网", official)).chain(mirror.map(|url| ("备用地址", url)))
-    {
-        progress(sink, format!("从{label}下载 Claude Desktop 安装包..."));
-        let progress_sink = sink.clone();
-        let last_percent = Arc::new(AtomicI64::new(-1));
-        let result =
-            crate::download_util::download_parallel(&client, url, &partial, move |done, total| {
-                if let Some(total) = total.filter(|total| *total > 0) {
-                    let percent = (done.saturating_mul(100) / total) as i64;
-                    if last_percent.swap(percent, Ordering::Relaxed) != percent {
-                        progress(
-                            &progress_sink,
-                            format!(
-                                "下载中 {percent}% ({}MB / {}MB)",
-                                done / 1048576,
-                                total / 1048576
-                            ),
-                        );
+    for (label, url) in &candidate_sources {
+        for (net_label, client) in &clients {
+            progress(
+                sink,
+                format!("从 {label} ({net_label}) 下载 Claude Desktop 安装包..."),
+            );
+            let progress_sink = sink.clone();
+            let last_percent = Arc::new(AtomicI64::new(-1));
+            let result = crate::download_util::download_parallel(
+                client,
+                url,
+                &partial,
+                move |done, total| {
+                    if let Some(total) = total.filter(|total| *total > 0) {
+                        let percent = (done.saturating_mul(100) / total) as i64;
+                        if last_percent.swap(percent, Ordering::Relaxed) != percent {
+                            progress(
+                                &progress_sink,
+                                format!(
+                                    "下载中 {percent}% ({}MB / {}MB)",
+                                    done / 1048576,
+                                    total / 1048576
+                                ),
+                            );
+                        }
                     }
-                }
-            })
+                },
+            )
             .await
             .and_then(|()| {
                 validate_installer_content(&partial, extension)?;
                 std::fs::rename(&partial, &dest)?;
                 Ok(())
             });
-        match result {
-            Ok(()) => return Ok(dest),
-            Err(error) => {
-                let _ = std::fs::remove_file(&partial);
-                progress(sink, format!("{label}下载失败：{error}"));
-                errors.push(format!("{label}：{error}"));
+            match result {
+                Ok(()) => return Ok(dest),
+                Err(error) => {
+                    let _ = std::fs::remove_file(&partial);
+                    errors.push(format!("{label}({net_label})：{error}"));
+                }
             }
         }
     }

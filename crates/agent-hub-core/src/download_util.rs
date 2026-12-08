@@ -1,6 +1,8 @@
 use futures_util::StreamExt;
 use reqwest::header::CONTENT_RANGE;
 use reqwest::StatusCode;
+use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -8,6 +10,193 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 const MIN_SIZE_FOR_SPLIT: u64 = 8 * 1024 * 1024; // below this, splitting isn't worth the overhead
 const CONNECTIONS: u64 = 4;
+
+/// Default unified GitHub mirror repository maintained for WireLoom.
+/// Overridable via the `WIRELOOM_MIRROR_REPO` environment variable.
+pub const DEFAULT_WIRELOOM_MIRROR_REPO: &str = "youbai1995/wireloom-mirrors";
+
+/// Domestic GitHub Release acceleration prefixes tried before raw `github.com`
+/// so large (90–250 MB) release assets don't stall or reset on mainland China
+/// networks. Every caller that uses these still verifies cryptographic
+/// signatures (Authenticode / codesign) or SHA-256/SHA-512 digests before
+/// executing or installing the downloaded payload.
+const GHPROXY_PREFIXES: &[(&str, &str)] = &[
+    ("GitHub 国内加速 (ghfast.top)", "https://ghfast.top/"),
+    ("GitHub 国内加速 (gh-proxy.com)", "https://gh-proxy.com/"),
+];
+
+pub fn mirror_repo() -> String {
+    std::env::var("WIRELOOM_MIRROR_REPO")
+        .or_else(|_| std::env::var("WIRELOOM_ANTIGRAVITY_MIRROR_REPO"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_WIRELOOM_MIRROR_REPO.to_string())
+}
+
+/// Expands a `https://github.com/.../releases/download/...` URL into an ordered
+/// list of `(label, url)` candidates: user custom prefix (if set), domestic
+/// GHProxy acceleration nodes, and finally raw GitHub. Non-GitHub URLs are
+/// returned as-is.
+pub fn github_release_candidate_urls(raw_url: &str) -> Vec<(String, String)> {
+    let trimmed = raw_url.trim();
+    if !trimmed.starts_with("https://github.com/") {
+        return vec![("直连源".to_string(), trimmed.to_string())];
+    }
+    let mut out = Vec::new();
+    if let Ok(custom_prefix) = std::env::var("WIRELOOM_GITHUB_MIRROR_PREFIX") {
+        let p = custom_prefix.trim().trim_end_matches('/');
+        if p.starts_with("https://") {
+            out.push((
+                format!("自定义加速 ({p})"),
+                format!("{p}/{trimmed}"),
+            ));
+        }
+    }
+    for (label, prefix) in GHPROXY_PREFIXES {
+        out.push(((*label).to_string(), format!("{prefix}{trimmed}")));
+    }
+    out.push(("GitHub 官方源".to_string(), trimmed.to_string()));
+    out
+}
+
+/// Builds HTTP clients for installer downloads: a direct client first, followed
+/// by clients routed through any unique `proxy_url` configured on saved
+/// providers in `~/.agent-hub/providers.json`.
+pub fn candidate_http_clients(timeout_secs: u64) -> Vec<(String, reqwest::Client)> {
+    let mut out = Vec::new();
+    if let Ok(direct) = reqwest::Client::builder()
+        .user_agent("wireloom-installer")
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .build()
+    {
+        out.push(("直连".to_string(), direct));
+    }
+    if let Ok(providers) = crate::proxy::list_providers() {
+        let mut seen = std::collections::HashSet::new();
+        for p in providers {
+            let proxy_url = p.proxy_url.trim();
+            if !proxy_url.is_empty() && seen.insert(proxy_url.to_string()) {
+                if let Ok(proxied) = crate::proxy::build_http_client(
+                    Some(proxy_url),
+                    Some(std::time::Duration::from_secs(timeout_secs)),
+                ) {
+                    out.push((format!("代理 ({proxy_url})"), proxied));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone)]
+pub struct MirrorAssetInfo {
+    pub version: String,
+    pub url: String,
+    pub sha256: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MirrorManifestFile {
+    #[serde(default)]
+    assets: BTreeMap<String, MirrorManifestEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MirrorManifestEntry {
+    pub version: String,
+    pub url: String,
+    #[serde(default)]
+    pub sha256: Option<String>,
+}
+
+/// Resolves an asset from a GitHub Release repository (`repo`, e.g.
+/// `"youbai1995/wireloom-mirrors"`):
+/// 1. First checks `manifest.json` via jsDelivr CDN (`fastly.jsdelivr.net`) so
+///    mainland China clients get instant metadata without hitting GitHub API
+///    rate limits;
+/// 2. Falls back to `https://api.github.com/repos/{repo}/releases/latest`.
+pub async fn resolve_github_mirror_asset(
+    client: &reqwest::Client,
+    repo: &str,
+    asset_names: &[&str],
+) -> anyhow::Result<MirrorAssetInfo> {
+    // 1. Try jsDelivr CDN manifest.json first
+    let jsdelivr_url = format!("https://fastly.jsdelivr.net/gh/{repo}@main/manifest.json");
+    if let Ok(resp) = client
+        .get(&jsdelivr_url)
+        .timeout(std::time::Duration::from_secs(6))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(manifest) = resp.json::<MirrorManifestFile>().await {
+                for wanted in asset_names {
+                    if let Some(entry) = manifest.assets.get(*wanted) {
+                        if !entry.url.trim().is_empty() {
+                            return Ok(MirrorAssetInfo {
+                                version: entry.version.trim().to_string(),
+                                url: entry.url.trim().to_string(),
+                                sha256: entry.sha256.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fall back to GitHub Releases API (`releases/latest`)
+    let api_url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let json: serde_json::Value = client
+        .get(&api_url)
+        .header("User-Agent", "wireloom-installer")
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+
+    let tag_version = json
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().trim_start_matches(['v', 'V']).to_string())
+        .unwrap_or_else(|| "latest".to_string());
+
+    let assets = json
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow::anyhow!("Release 缺少 assets 列表"))?;
+
+    for wanted in asset_names {
+        if let Some(asset) = assets.iter().find(|a| {
+            a.get("name")
+                .and_then(|n| n.as_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(wanted))
+        }) {
+            let url = asset
+                .get("browser_download_url")
+                .and_then(|u| u.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Release asset 缺少下载链接"))?
+                .to_string();
+            let sha256 = asset
+                .get("digest")
+                .and_then(|d| d.as_str())
+                .map(|s| s.trim().strip_prefix("sha256:").unwrap_or(s.trim()).to_string())
+                .filter(|s| !s.is_empty());
+            return Ok(MirrorAssetInfo {
+                version: tag_version,
+                url,
+                sha256,
+            });
+        }
+    }
+
+    anyhow::bail!("仓库 {repo} 中未找到匹配的安装包 ({})", asset_names.join(" / "))
+}
 
 /// Downloads `url` to `dest`, calling `on_progress(downloaded_bytes, total_bytes)`
 /// as data arrives.
@@ -191,7 +380,7 @@ async fn download_ranged(
 
 #[cfg(test)]
 mod tests {
-    use super::{header_content_length, valid_content_range};
+    use super::{github_release_candidate_urls, header_content_length, valid_content_range};
 
     #[test]
     fn reads_content_length_from_headers() {
@@ -211,5 +400,16 @@ mod tests {
         assert!(!valid_content_range("bytes 0-400/400", 0, 99, 400));
         assert!(!valid_content_range("bytes 0-99/*", 0, 99, 400));
         assert!(!valid_content_range("bytes 1-100/400", 0, 99, 400));
+    }
+
+    #[test]
+    fn expands_github_release_url_with_ghproxy_candidates() {
+        let raw = "https://github.com/youbai1995/wireloom-mirrors/releases/download/v1.0.0/Antigravity-x64.exe";
+        let candidates = github_release_candidate_urls(raw);
+        assert!(candidates.len() >= 3);
+        assert!(candidates
+            .iter()
+            .any(|(_, u)| u.starts_with("https://ghfast.top/https://github.com/")));
+        assert_eq!(candidates.last().unwrap().1, raw);
     }
 }

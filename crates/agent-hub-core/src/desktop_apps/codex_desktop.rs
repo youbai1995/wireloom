@@ -153,6 +153,19 @@ mod windows_impl {
         client: &reqwest::Client,
         sink: &ProgressSink,
     ) -> anyhow::Result<ResolvedPackage> {
+        let unified_repo = crate::download_util::mirror_repo();
+        if let Ok(asset) = crate::download_util::resolve_github_mirror_asset(
+            client,
+            &unified_repo,
+            &["Codex-Desktop-win32-x64.msix", "OpenAI.Codex.msix"],
+        )
+        .await
+        {
+            return Ok(ResolvedPackage {
+                version: asset.version,
+                download_url: asset.url,
+            });
+        }
         match resolve_via_ms_store(client).await {
             Ok(pkg) => Ok(pkg),
             Err(err) => {
@@ -168,25 +181,40 @@ mod windows_impl {
         dest: &Path,
         sink: &ProgressSink,
     ) -> anyhow::Result<()> {
-        let sink = sink.clone();
-        let last_percent = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(-1));
-
-        crate::download_util::download_parallel(client, url, dest, move |downloaded, total| {
-            let Some(total) = total.filter(|t| *t > 0) else {
-                return;
-            };
-            let percent = ((downloaded * 100) / total) as i64;
-            if last_percent.swap(percent, std::sync::atomic::Ordering::Relaxed) == percent {
-                return;
+        let mut last_err = None;
+        for (label, candidate_url) in crate::download_util::github_release_candidate_urls(url) {
+            let sink_clone = sink.clone();
+            let last_percent = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(-1));
+            let res = crate::download_util::download_parallel(
+                client,
+                &candidate_url,
+                dest,
+                move |downloaded, total| {
+                    let Some(total) = total.filter(|t| *t > 0) else {
+                        return;
+                    };
+                    let percent = ((downloaded * 100) / total) as i64;
+                    if last_percent.swap(percent, std::sync::atomic::Ordering::Relaxed) == percent {
+                        return;
+                    }
+                    let mb = downloaded / (1024 * 1024);
+                    let total_mb = total / (1024 * 1024);
+                    let _ = sink_clone.send(InstallProgress {
+                        tool_id: TOOL_ID,
+                        message: format!("下载中 {percent}% ({mb}MB / {total_mb}MB)"),
+                    });
+                },
+            )
+            .await;
+            match res {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    let _ = std::fs::remove_file(dest);
+                    last_err = Some(anyhow::anyhow!("{label}: {e}"));
+                }
             }
-            let mb = downloaded / (1024 * 1024);
-            let total_mb = total / (1024 * 1024);
-            let _ = sink.send(InstallProgress {
-                tool_id: TOOL_ID,
-                message: format!("下载中 {percent}% ({mb}MB / {total_mb}MB)"),
-            });
-        })
-        .await
+        }
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("下载失败")))
     }
 
     /// Drains a child process's stdout/stderr and returns the captured

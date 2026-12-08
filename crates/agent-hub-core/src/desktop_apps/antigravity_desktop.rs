@@ -237,7 +237,8 @@ async fn download_installer(sink: &ProgressSink, mirror: Option<&str>) -> anyhow
     let dest = dir.join(format!("{}-{filename}", uuid::Uuid::new_v4()));
     let temp = dest.with_extension("partial");
 
-    let clients = candidate_http_clients();
+    let clients = crate::download_util::candidate_http_clients(900);
+    let mirror_repo = crate::download_util::mirror_repo();
     let mut errors = Vec::new();
 
     // 1. User-supplied custom HTTPS mirror URL (if provided)
@@ -254,16 +255,43 @@ async fn download_installer(sink: &ProgressSink, mirror: Option<&str>) -> anyhow
         }
     }
 
-    // 2. GitHub Release Mirror repository (`youbai1995/antigravity-desktop-mirror`)
+    // 2. Unified GitHub Release Mirror repository (`youbai1995/wireloom-mirrors`)
+    //    with domestic GHProxy acceleration nodes tried first
     for (net_label, client) in &clients {
-        if let Ok(mirror_url) = resolve_via_mirror_repo(client, mirror_asset_names).await {
-            progress(
-                sink,
-                format!("正在从 GitHub 镜像源 ({net_label}) 下载 Antigravity 桌面版安装包..."),
-            );
-            match download_from_url(client, &mirror_url, &temp, &dest, sink).await {
-                Ok(p) => return Ok(p),
-                Err(e) => errors.push(format!("GitHub 镜像源({net_label}): {e}")),
+        if let Ok(asset) = crate::download_util::resolve_github_mirror_asset(
+            client,
+            &mirror_repo,
+            mirror_asset_names,
+        )
+        .await
+        {
+            for (url_label, candidate_url) in
+                crate::download_util::github_release_candidate_urls(&asset.url)
+            {
+                progress(
+                    sink,
+                    format!(
+                        "正在从镜像源 ({url_label} · {net_label}) 下载 Antigravity 桌面版 {}...",
+                        asset.version
+                    ),
+                );
+                match download_from_url(client, &candidate_url, &temp, &dest, sink).await {
+                    Ok(p) => return Ok(p),
+                    Err(e) => errors.push(format!("镜像源({url_label}/{net_label}): {e}")),
+                }
+            }
+        } else if let Ok(mirror_url) = resolve_via_mirror_repo(client, mirror_asset_names).await {
+            for (url_label, candidate_url) in
+                crate::download_util::github_release_candidate_urls(&mirror_url)
+            {
+                progress(
+                    sink,
+                    format!("正在从镜像源 ({url_label} · {net_label}) 下载 Antigravity 桌面版安装包..."),
+                );
+                match download_from_url(client, &candidate_url, &temp, &dest, sink).await {
+                    Ok(p) => return Ok(p),
+                    Err(e) => errors.push(format!("镜像源({url_label}/{net_label}): {e}")),
+                }
             }
         }
     }

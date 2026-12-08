@@ -3,16 +3,41 @@ use serde::Deserialize;
 use sha2::{Digest, Sha512};
 use std::path::{Path, PathBuf};
 
-/// Base URL for npm registry queries, overridable via `AGENT_HUB_NPM_REGISTRY`
-/// so mainland-China installs can point at a mirror (e.g.
-/// `https://registry.npmmirror.com`) without a system-wide npm config
-/// change. `registry.npmjs.org` itself is generally *reachable* from
-/// mainland China (unlike e.g. `claude.ai`, which is outright blocked) but
-/// can be slow/flaky, so a mirror override is worth having even though it's
-/// not strictly required the way it is for install-script domains.
+const OFFICIAL_NPM_REGISTRY: &str = "https://registry.npmjs.org";
+const DOMESTIC_NPM_MIRROR: &str = "https://registry.npmmirror.com";
+
+/// Primary npm registry URL, overridable via `AGENT_HUB_NPM_REGISTRY` /
+/// `WIRELOOM_NPM_REGISTRY`.
 pub(crate) fn registry_base() -> String {
-    std::env::var("AGENT_HUB_NPM_REGISTRY")
-        .unwrap_or_else(|_| "https://registry.npmjs.org".to_string())
+    std::env::var("WIRELOOM_NPM_REGISTRY")
+        .or_else(|_| std::env::var("AGENT_HUB_NPM_REGISTRY"))
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DOMESTIC_NPM_MIRROR.to_string())
+}
+
+/// Ordered list of npm registries to try: domestic mirror (`npmmirror.com`)
+/// first for fast mainland-China downloads, followed by official
+/// `registry.npmjs.org` as an automatic fallback (e.g. if `npmmirror.com`
+/// hasn't synced a brand-new version yet).
+pub(crate) fn candidate_registries() -> Vec<String> {
+    if let Ok(custom) =
+        std::env::var("WIRELOOM_NPM_REGISTRY").or_else(|_| std::env::var("AGENT_HUB_NPM_REGISTRY"))
+    {
+        let trimmed = custom.trim().trim_end_matches('/').to_string();
+        if !trimmed.is_empty() {
+            let mut v = vec![trimmed.clone()];
+            if trimmed != OFFICIAL_NPM_REGISTRY {
+                v.push(OFFICIAL_NPM_REGISTRY.to_string());
+            }
+            return v;
+        }
+    }
+    vec![
+        DOMESTIC_NPM_MIRROR.to_string(),
+        OFFICIAL_NPM_REGISTRY.to_string(),
+    ]
 }
 
 #[derive(Deserialize)]
@@ -44,44 +69,58 @@ pub(crate) struct TarballMeta {
     pub integrity: Option<String>,
 }
 
-/// Fetches the `dist-tags.latest` version string for `package`.
+/// Fetches the `dist-tags.latest` version string for `package`, trying
+/// `candidate_registries()` in order.
 pub(crate) async fn latest_version(
     client: &reqwest::Client,
     package: &str,
 ) -> anyhow::Result<String> {
     let encoded = package.replace('/', "%2f");
-    let url = format!("{}/{}", registry_base(), encoded);
-    let pkg: RegistryPackage = client
-        .get(url)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    Ok(pkg.dist_tags.latest)
+    let mut last_err = None;
+    for base in candidate_registries() {
+        let url = format!("{base}/{encoded}");
+        match client.get(&url).send().await {
+            Ok(resp) => match resp.error_for_status() {
+                Ok(ok_resp) => match ok_resp.json::<RegistryPackage>().await {
+                    Ok(pkg) => return Ok(pkg.dist_tags.latest),
+                    Err(e) => last_err = Some(anyhow::Error::from(e)),
+                },
+                Err(e) => last_err = Some(anyhow::Error::from(e)),
+            },
+            Err(e) => last_err = Some(anyhow::Error::from(e)),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("failed to resolve latest npm version")))
 }
 
 /// Fetches the tarball URL and optional SRI integrity hash (`sha512-...`) for
-/// `package` at `version`. Scoped package version metadata lives at
-/// `/<pkg>/<version>`.
+/// `package` at `version`, trying `candidate_registries()` in order.
 pub(crate) async fn tarball_meta(
     client: &reqwest::Client,
     package: &str,
     version: &str,
 ) -> anyhow::Result<TarballMeta> {
     let encoded = package.replace('/', "%2f");
-    let url = format!("{}/{}/{}", registry_base(), encoded, version);
-    let meta: RegistryVersion = client
-        .get(url)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    Ok(TarballMeta {
-        url: meta.dist.tarball,
-        integrity: meta.dist.integrity,
-    })
+    let mut last_err = None;
+    for base in candidate_registries() {
+        let url = format!("{base}/{encoded}/{version}");
+        match client.get(&url).send().await {
+            Ok(resp) => match resp.error_for_status() {
+                Ok(ok_resp) => match ok_resp.json::<RegistryVersion>().await {
+                    Ok(meta) => {
+                        return Ok(TarballMeta {
+                            url: meta.dist.tarball,
+                            integrity: meta.dist.integrity,
+                        });
+                    }
+                    Err(e) => last_err = Some(anyhow::Error::from(e)),
+                },
+                Err(e) => last_err = Some(anyhow::Error::from(e)),
+            },
+            Err(e) => last_err = Some(anyhow::Error::from(e)),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("failed to fetch npm tarball metadata")))
 }
 
 /// Verifies `bytes` against an npm `dist.integrity` Subresource Integrity

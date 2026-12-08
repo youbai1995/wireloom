@@ -160,32 +160,6 @@ async fn resolve_official_installer_url(
     fallback_installer_url(platform_slug, filename)
 }
 
-fn candidate_http_clients() -> Vec<(String, reqwest::Client)> {
-    let mut out = Vec::new();
-    if let Ok(direct) = reqwest::Client::builder()
-        .user_agent("wireloom-desktop-installer")
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .build()
-    {
-        out.push(("直连".to_string(), direct));
-    }
-    if let Ok(providers) = crate::proxy::list_providers() {
-        let mut seen = std::collections::HashSet::new();
-        for p in providers {
-            let proxy_url = p.proxy_url.trim();
-            if !proxy_url.is_empty() && seen.insert(proxy_url.to_string()) {
-                if let Ok(proxied) = crate::proxy::build_http_client(
-                    Some(proxy_url),
-                    Some(std::time::Duration::from_secs(900)),
-                ) {
-                    out.push((format!("代理 ({proxy_url})"), proxied));
-                }
-            }
-        }
-    }
-    out
-}
-
 async fn download_from_url(
     client: &reqwest::Client,
     url: &str,

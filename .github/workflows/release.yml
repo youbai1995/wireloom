@@ -1,15 +1,84 @@
 name: Release
 
-# Push a tag like `v0.2.0` to build the NSIS installer, sign it with the
-# updater keypair, and publish everything (installer + latest.json) to a
-# GitHub Release. The in-app "检查更新" button reads that latest.json.
+# Push a tag like `v0.1.0` (or run manually via workflow_dispatch) to run tests,
+# build official Windows (NSIS installer + portable exe) and macOS (Universal DMG)
+# packages, compute SHA256SUMS.txt, and publish them to a GitHub Release.
+#
+# When repo secret `TAURI_SIGNING_PRIVATE_KEY` is configured, signed updater
+# artifacts (`.sig` + `latest.json`) are automatically generated and uploaded
+# so the in-app "检查更新" feature works out of the box.
 on:
   push:
     tags:
       - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (must match version in Cargo.toml & tauri.conf.json, e.g. v0.1.0)"
+        required: true
+        type: string
+      draft:
+        description: "Create as a draft release for review before publishing"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
 
 jobs:
-  release:
+  verify:
+    runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      draft: ${{ steps.meta.outputs.draft }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve and validate release version
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+            DRAFT="${{ inputs.draft }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            DRAFT="true"
+          fi
+
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Invalid release tag '$TAG' (expected vX.Y.Z)"
+            exit 1
+          fi
+
+          VERSION="${TAG#v}"
+          CARGO_VER=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+          TAURI_VER=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' crates/agent-hub-gui/tauri.conf.json | head -n 1)
+
+          echo "Tag version:   $VERSION"
+          echo "Cargo.toml:    $CARGO_VER"
+          echo "tauri.conf:    $TAURI_VER"
+
+          if [ "$VERSION" != "$CARGO_VER" ] || [ "$VERSION" != "$TAURI_VER" ]; then
+            echo "::error::Version mismatch: tag=$VERSION, Cargo.toml=$CARGO_VER, tauri.conf.json=$TAURI_VER"
+            exit 1
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "draft=$DRAFT" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+  build:
+    needs: verify
     permissions:
       contents: write
     strategy:
@@ -17,9 +86,10 @@ jobs:
       matrix:
         include:
           - platform: windows-latest
+            target_args: ""
           - platform: macos-latest
             # Builds a universal (Intel + Apple Silicon) binary in one job.
-            args: "--target universal-apple-darwin"
+            target_args: "--target universal-apple-darwin"
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -28,20 +98,34 @@ jobs:
         with:
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Configure Tauri build arguments
+        id: tauri_args
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          ARGS="${{ matrix.target_args }}"
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "Updater signing key detected: enabling createUpdaterArtifacts."
+            ARGS="${ARGS:+$ARGS }--config tauri.updater.conf.json"
+          else
+            echo "::notice::TAURI_SIGNING_PRIVATE_KEY is not set; building installers without updater signatures."
+          fi
+          echo "args=$ARGS" >> "$GITHUB_OUTPUT"
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Repo secrets — see wireloom-updater.key(.pub) generated locally
-          # via `cargo tauri signer generate`. TAURI_SIGNING_PRIVATE_KEY is
-          # the *contents* of the .key file; the password secret can be an
-          # empty string if the key was generated without one.
+          # Repo secrets — generate locally via:
+          #   cargo tauri signer generate -w ~/.tauri/wireloom-updater.key
+          # Put the .key contents into TAURI_SIGNING_PRIVATE_KEY (and password
+          # into TAURI_SIGNING_PRIVATE_KEY_PASSWORD if set), and update
+          # `plugins.updater.pubkey` in `crates/agent-hub-gui/tauri.conf.json`.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # macOS code signing/notarization (optional — leave the repo
-          # secrets unset and these become empty strings, which
-          # tauri-action treats as "skip signing"; the .app/.dmg still
-          # builds, just unsigned, and Gatekeeper will warn users on
-          # first launch until an Apple Developer ID is added here).
+          # Optional macOS Developer ID signing & notarization secrets.
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -50,8 +134,66 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           projectPath: crates/agent-hub-gui
-          tagName: ${{ github.ref_name }}
-          releaseName: "WireLoom ${{ github.ref_name }}"
-          releaseDraft: true
+          tagName: ${{ needs.verify.outputs.tag }}
+          releaseName: "WireLoom ${{ needs.verify.outputs.tag }}"
+          releaseBody: |
+            ### 下载说明 / Downloads
+
+            - **Windows x64 安装版**：`WireLoom_${{ needs.verify.outputs.version }}_x64-setup.exe`（NSIS 安装向导，支持中英文界面，安装到当前用户目录，无需管理员权限）
+            - **Windows x64 便携版**：`WireLoom-${{ needs.verify.outputs.version }}-windows-x64-portable.exe`（免安装单文件，双击即用）
+            - **macOS Universal（Apple Silicon + Intel）**：`WireLoom_${{ needs.verify.outputs.version }}_universal.dmg`
+            - **完整性校验**：下载后可对照 `SHA256SUMS.txt` 校验文件哈希
+
+            > **首次启动提示**：在未配置商业代码签名证书前，Windows SmartScreen 可能提示“Windows 已保护你的电脑”，点击“更多信息 → 仍要运行”即可；macOS 如提示“已损坏/无法验证开发者”，可执行 `xattr -cr /Applications/WireLoom.app` 后打开。
+          releaseDraft: ${{ needs.verify.outputs.draft == 'true' }}
           prerelease: false
-          args: ${{ matrix.args || '' }}
+          args: ${{ steps.tauri_args.outputs.args }}
+
+      - name: Package and upload Windows portable binary
+        if: matrix.platform == 'windows-latest'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PORTABLE="WireLoom-${{ needs.verify.outputs.version }}-windows-x64-portable.exe"
+          if [ -f "target/release/wireloom.exe" ]; then
+            cp "target/release/wireloom.exe" "$PORTABLE"
+          elif [ -f "target/release/WireLoom.exe" ]; then
+            cp "target/release/WireLoom.exe" "$PORTABLE"
+          else
+            echo "::error::Release binary not found under target/release/"
+            exit 1
+          fi
+          gh release upload "${{ needs.verify.outputs.tag }}" "$PORTABLE" --clobber
+
+  checksums:
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Generate and upload SHA256SUMS.txt
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          mkdir -p release-assets
+          gh release download "$TAG" \
+            --dir release-assets \
+            --pattern "*.exe" \
+            --pattern "*.dmg" \
+            --pattern "*.msi" \
+            --pattern "*.tar.gz" || true
+
+          cd release-assets
+          shopt -s nullglob
+          FILES=(*.exe *.dmg *.msi *.tar.gz)
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "::warning::No binary assets found to checksum for $TAG"
+            exit 0
+          fi
+
+          sha256sum "${FILES[@]}" | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --clobber

@@ -21,6 +21,13 @@
     "active": true,
     "targets": ["nsis"],
     "createUpdaterArtifacts": false,
+    "windows": {
+      "nsis": {
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false,
+        "installMode": "currentUser"
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -31,7 +38,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDkxRUE3NENGQzZERTFGNzYKUldSMkg5N0d6M1Rxa1ZWQmhVajMrUndwem1HZXdOL1R3L2MyWWN1YlpaUlJ6dzdzTW4yajZEOUYK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERBMTM2Njk3NkYwMTdENTMKUldSVGZRRnZsMllUMm52WmRUNXVqdEVZREV0dGhHL2dPcUdGR0o5SjFHa3ZzbTNicXpSd1NreVUK",
       "endpoints": [
         "https://github.com/youbai1995/wireloom/releases/latest/download/latest.json"
       ]

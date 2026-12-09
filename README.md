@@ -45,11 +45,11 @@ WireLoom 将**「跨客户端配置/资产同步」**与**「本机回环协议�
 
 ## 平台与状态
 
-- **Windows x64：**主要开发与测试环境，可构建 NSIS 安装包；尚未作为正式签名版本发布。
-- **macOS：**包含 macOS 构建配置与平台实现（支持 `.app` / `.dmg` 构建），但尚需在更多 macOS 实机环境完成完整验证。
+- **Windows x64：**主要开发与测试环境，支持通过 [GitHub Releases](https://github.com/youbai1995/wireloom/releases) 获取 NSIS 安装包（`WireLoom_<version>_x64-setup.exe`）与免安装便携版（`WireLoom-<version>-windows-x64-portable.exe`）。
+- **macOS：**包含 macOS 构建配置与平台实现，发版流水线同步构建 Universal（Apple Silicon + Intel）`.dmg` 安装包。
 - **Linux：**部分代码包含平台分支，目前暂不提供经过验证的 Linux 桌面分发包。
 
-当前应用内更新端点（`tauri.conf.json` 中的 `endpoints`）仍是仓库地址占位符，且 `createUpdaterArtifacts` 默认关闭；**“检查更新”目前不可作为可靠更新方式**。构建出的测试包未配置代码签名证书，Windows / macOS 可能发出安全警告。
+发版通过 `.github/workflows/release.yml` 自动完成（推送 `v*.*.*` tag 或在 Actions 中手动触发）：当仓库配置了 `TAURI_SIGNING_PRIVATE_KEY` Secret 时，会自动生成更新签名文件与 `latest.json` 以支持应用内“检查更新”；未配置商业代码签名证书时，Windows SmartScreen / macOS Gatekeeper 首次启动可能弹出安全提示。
 
 ## 本地构建
 

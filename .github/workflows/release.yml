@@ -100,38 +100,56 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Configure Tauri build arguments
+      - name: Configure Tauri build arguments and signing env
         id: tauri_args
         shell: bash
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY || secrets.PUBLISH_KEY }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          RAW_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          RAW_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          RAW_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          RAW_APPLE_ID: ${{ secrets.APPLE_ID }}
+          RAW_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          RAW_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           ARGS="${{ matrix.target_args }}"
-          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+          if [ -n "$SIGNING_KEY" ]; then
             echo "Updater signing key detected: enabling createUpdaterArtifacts."
             ARGS="${ARGS:+$ARGS }--config tauri.updater.conf.json"
+            {
+              echo "TAURI_SIGNING_PRIVATE_KEY<<EOF_TAURI_KEY"
+              printf '%s\n' "$SIGNING_KEY"
+              echo "EOF_TAURI_KEY"
+            } >> "$GITHUB_ENV"
+            if [ -n "$SIGNING_KEY_PASSWORD" ]; then
+              echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$SIGNING_KEY_PASSWORD" >> "$GITHUB_ENV"
+            fi
           else
-            echo "::notice::TAURI_SIGNING_PRIVATE_KEY is not set; building installers without updater signatures."
+            echo "::notice::No updater signing key configured; building installers without updater signatures."
           fi
+
+          # Only export APPLE_* vars when non-empty; Tauri v2 treats an empty
+          # `APPLE_CERTIFICATE=""` env var as a certificate to import and fails
+          # with `SecKeychainItemImport: Unable to decode the provided data`.
+          if [ -n "$RAW_APPLE_CERTIFICATE" ]; then
+            {
+              echo "APPLE_CERTIFICATE<<EOF_APPLE_CERT"
+              printf '%s\n' "$RAW_APPLE_CERTIFICATE"
+              echo "EOF_APPLE_CERT"
+            } >> "$GITHUB_ENV"
+            [ -n "$RAW_APPLE_CERTIFICATE_PASSWORD" ] && echo "APPLE_CERTIFICATE_PASSWORD=$RAW_APPLE_CERTIFICATE_PASSWORD" >> "$GITHUB_ENV"
+            [ -n "$RAW_APPLE_SIGNING_IDENTITY" ] && echo "APPLE_SIGNING_IDENTITY=$RAW_APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
+            [ -n "$RAW_APPLE_ID" ] && echo "APPLE_ID=$RAW_APPLE_ID" >> "$GITHUB_ENV"
+            [ -n "$RAW_APPLE_PASSWORD" ] && echo "APPLE_PASSWORD=$RAW_APPLE_PASSWORD" >> "$GITHUB_ENV"
+            [ -n "$RAW_APPLE_TEAM_ID" ] && echo "APPLE_TEAM_ID=$RAW_APPLE_TEAM_ID" >> "$GITHUB_ENV"
+          fi
+
           echo "args=$ARGS" >> "$GITHUB_OUTPUT"
 
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Repo secrets — generate locally via:
-          #   cargo tauri signer generate -w ~/.tauri/wireloom-updater.key
-          # Put the .key contents into TAURI_SIGNING_PRIVATE_KEY (and password
-          # into TAURI_SIGNING_PRIVATE_KEY_PASSWORD if set), and update
-          # `plugins.updater.pubkey` in `crates/agent-hub-gui/tauri.conf.json`.
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # Optional macOS Developer ID signing & notarization secrets.
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           projectPath: crates/agent-hub-gui
           tagName: ${{ needs.verify.outputs.tag }}

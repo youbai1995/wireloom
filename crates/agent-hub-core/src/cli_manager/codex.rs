@@ -317,13 +317,12 @@ impl CodexTool {
             tool_id: self.id(),
             message: "Downloading Codex CLI binary...".to_string(),
         });
-        let bytes = client
-            .get(&meta.url)
-            .send()
-            .await?
-            .error_for_status()?
-            .bytes()
-            .await?;
+        let bytes = crate::download_util::download_bytes(
+            &client,
+            &meta.url,
+            crate::download_util::progress_reporter(self.id(), progress.clone()),
+        )
+        .await?;
 
         npm::verify_integrity(&bytes, meta.integrity.as_deref())?;
 

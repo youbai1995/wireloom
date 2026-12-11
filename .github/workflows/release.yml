@@ -155,14 +155,26 @@ jobs:
           tagName: ${{ needs.verify.outputs.tag }}
           releaseName: "WireLoom ${{ needs.verify.outputs.tag }}"
           releaseBody: |
-            ### 下载说明 / Downloads
+            ### 推荐下载 / Downloads
 
-            - **Windows x64 安装版**：`WireLoom_${{ needs.verify.outputs.version }}_x64-setup.exe`（NSIS 安装向导，支持中英文界面，安装到当前用户目录，无需管理员权限）
-            - **Windows x64 便携版**：`WireLoom-${{ needs.verify.outputs.version }}-windows-x64-portable.exe`（免安装单文件，双击即用）
-            - **macOS Universal（Apple Silicon + Intel）**：`WireLoom_${{ needs.verify.outputs.version }}_universal.dmg`
-            - **完整性校验**：下载后可对照 `SHA256SUMS.txt` 校验文件哈希
+            | 平台 | 安装包文件 | 说明 | 应用内自动更新 |
+            | --- | --- | --- | :---: |
+            | **macOS (Apple Silicon / Intel)** | `WireLoom_${{ needs.verify.outputs.version }}_universal.dmg` | 通用安装包，打开后请将 `WireLoom.app` 拖入 **Applications（应用程序）** 目录再启动 | ✅ |
+            | **Windows x64（安装版，推荐）** | `WireLoom_${{ needs.verify.outputs.version }}_x64-setup.exe` | NSIS 安装向导（中英文），安装到当前用户目录，无需管理员权限 | ✅ |
+            | **Windows x64（便携版）** | `WireLoom_${{ needs.verify.outputs.version }}_x64-portable.exe` | 免安装单文件，双击即用 | ❌（需手动替换） |
 
-            > **首次启动提示**：在未配置商业代码签名证书前，Windows SmartScreen 可能提示“Windows 已保护你的电脑”，点击“更多信息 → 仍要运行”即可；macOS 如提示“已损坏/无法验证开发者”，可执行 `xattr -cr /Applications/WireLoom.app` 后打开。
+            ### 首次启动与安装提示
+
+            - **macOS**：请务必把 `WireLoom.app` 拖入 `/Applications` 后再运行，**不要直接从 DMG 或下载目录双击运行**（否则会触发 macOS 临时隔离路径运行，导致应用内自动更新失败或与旧版本混淆）。如首次打开提示“已损坏 / 无法验证开发者”，请在终端执行：
+              ```bash
+              xattr -cr /Applications/WireLoom.app
+              ```
+            - **Windows**：若 SmartScreen 提示“Windows 已保护你的电脑”，点击「更多信息 → 仍要运行」即可。
+
+            ### 附件说明（以下文件无需普通用户手动下载）
+
+            - `*.tar.gz`、`*.sig`、`latest.json`：仅供 WireLoom 应用内「检查更新」自动拉取与签名校验使用。
+            - `SHA256SUMS.txt`：各安装包 SHA-256 完整性校验哈希。
           releaseDraft: ${{ needs.verify.outputs.draft == 'true' }}
           prerelease: false
           args: ${{ steps.tauri_args.outputs.args }}
@@ -173,7 +185,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          PORTABLE="WireLoom-${{ needs.verify.outputs.version }}-windows-x64-portable.exe"
+          PORTABLE="WireLoom_${{ needs.verify.outputs.version }}_x64-portable.exe"
           if [ -f "target/release/wireloom.exe" ]; then
             cp "target/release/wireloom.exe" "$PORTABLE"
           elif [ -f "target/release/WireLoom.exe" ]; then

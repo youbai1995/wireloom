@@ -5,7 +5,8 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 const MIN_SIZE_FOR_SPLIT: u64 = 8 * 1024 * 1024; // below this, splitting isn't worth the overhead
@@ -207,6 +208,160 @@ pub async fn resolve_github_mirror_asset(
     anyhow::bail!("仓库 {repo} 中未找到匹配的安装包 ({})", asset_names.join(" / "))
 }
 
+/// Formats a byte count into a compact human-readable size (`MB`, `KB`, or `B`).
+pub fn format_download_size(bytes: u64) -> String {
+    const MB: f64 = 1_048_576.0;
+    const KB: f64 = 1024.0;
+    if bytes >= 1_048_576 {
+        format!("{:.1} MB", bytes as f64 / MB)
+    } else if bytes >= 1024 {
+        format!("{:.0} KB", bytes as f64 / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Formats a transfer rate in bytes/second (`MB/s`, `KB/s`, or `B/s`).
+pub fn format_download_speed(bytes_per_sec: f64) -> String {
+    const MB: f64 = 1_048_576.0;
+    const KB: f64 = 1024.0;
+    if !bytes_per_sec.is_finite() || bytes_per_sec <= 0.0 {
+        return "0 B/s".to_string();
+    }
+    if bytes_per_sec >= 10.0 * MB {
+        format!("{:.1} MB/s", bytes_per_sec / MB)
+    } else if bytes_per_sec >= MB {
+        format!("{:.2} MB/s", bytes_per_sec / MB)
+    } else if bytes_per_sec >= KB {
+        format!("{:.0} KB/s", bytes_per_sec / KB)
+    } else {
+        format!("{:.0} B/s", bytes_per_sec)
+    }
+}
+
+/// Formats a unified Chinese download progress line with size and transfer speed.
+pub fn format_download_progress(downloaded: u64, total: Option<u64>, bytes_per_sec: f64) -> String {
+    let speed = format_download_speed(bytes_per_sec);
+    if let Some(total) = total.filter(|t| *t > 0) {
+        let pct = downloaded.saturating_mul(100).min(total.saturating_mul(100)) / total;
+        format!(
+            "下载中 {pct}% ({} / {}) · {speed}",
+            format_download_size(downloaded),
+            format_download_size(total)
+        )
+    } else {
+        format!("下载中 {} · {speed}", format_download_size(downloaded))
+    }
+}
+
+struct ProgressState {
+    started_at: Instant,
+    last_sample_at: Instant,
+    last_sample_bytes: u64,
+    max_downloaded: u64,
+    smoothed_bps: f64,
+    last_emit_at: Option<Instant>,
+    emitted_complete: bool,
+}
+
+/// Creates a thread-safe progress callback for `download_parallel` / `download_bytes`
+/// that computes a smoothed download speed (EMA) and emits throttled
+/// `InstallProgress` messages (including percentage, downloaded/total size, and speed).
+pub fn progress_reporter(
+    tool_id: &'static str,
+    sink: crate::cli_manager::ProgressSink,
+) -> impl Fn(u64, Option<u64>) + Send + Sync + 'static {
+    let now = Instant::now();
+    let state = Arc::new(Mutex::new(ProgressState {
+        started_at: now,
+        last_sample_at: now,
+        last_sample_bytes: 0,
+        max_downloaded: 0,
+        smoothed_bps: 0.0,
+        last_emit_at: None,
+        emitted_complete: false,
+    }));
+
+    move |downloaded, total| {
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        if downloaded > st.max_downloaded {
+            st.max_downloaded = downloaded;
+        }
+        let current = st.max_downloaded;
+        let now = Instant::now();
+
+        let sample_dt = now.duration_since(st.last_sample_at).as_secs_f64();
+        if sample_dt >= 0.25 {
+            let delta = current.saturating_sub(st.last_sample_bytes) as f64;
+            let inst_bps = delta / sample_dt;
+            st.smoothed_bps = if st.smoothed_bps <= 0.0 {
+                inst_bps
+            } else {
+                st.smoothed_bps * 0.65 + inst_bps * 0.35
+            };
+            st.last_sample_at = now;
+            st.last_sample_bytes = current;
+        }
+
+        let is_complete = total.is_some_and(|t| t > 0 && current >= t);
+        let should_emit = if is_complete {
+            !st.emitted_complete
+        } else {
+            match st.last_emit_at {
+                None => now.duration_since(st.started_at) >= Duration::from_millis(200),
+                Some(prev) => now.duration_since(prev) >= Duration::from_millis(400),
+            }
+        };
+        if !should_emit {
+            return;
+        }
+
+        let bps = if st.smoothed_bps > 0.0 {
+            st.smoothed_bps
+        } else {
+            let elapsed = now.duration_since(st.started_at).as_secs_f64().max(0.05);
+            current as f64 / elapsed
+        };
+
+        st.last_emit_at = Some(now);
+        if is_complete {
+            st.emitted_complete = true;
+        }
+        let message = format_download_progress(current, total, bps);
+        drop(st);
+
+        let _ = sink.send(crate::cli_manager::InstallProgress { tool_id, message });
+    }
+}
+
+/// Streams `url` into memory while invoking `on_progress(downloaded_bytes, total_bytes)`.
+pub async fn download_bytes(
+    client: &reqwest::Client,
+    url: &str,
+    on_progress: impl Fn(u64, Option<u64>) + Send + Sync + 'static,
+) -> anyhow::Result<Vec<u8>> {
+    let resp = client.get(url).send().await?.error_for_status()?;
+    let total = header_content_length(resp.headers());
+    let mut stream = resp.bytes_stream();
+    let mut buf = match total.and_then(|t| usize::try_from(t).ok()) {
+        Some(cap) if cap <= 128 * 1024 * 1024 => Vec::with_capacity(cap),
+        _ => Vec::new(),
+    };
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        buf.extend_from_slice(&chunk);
+        on_progress(buf.len() as u64, total);
+    }
+    if let Some(expected) = total {
+        anyhow::ensure!(
+            buf.len() as u64 == expected,
+            "download incomplete: expected {expected} bytes, got {}",
+            buf.len()
+        );
+    }
+    Ok(buf)
+}
+
 /// Downloads `url` to `dest`, calling `on_progress(downloaded_bytes, total_bytes)`
 /// as data arrives.
 ///
@@ -389,7 +544,61 @@ async fn download_ranged(
 
 #[cfg(test)]
 mod tests {
-    use super::{github_release_candidate_urls, header_content_length, valid_content_range};
+    use super::{
+        format_download_progress, format_download_size, format_download_speed,
+        github_release_candidate_urls, header_content_length, valid_content_range,
+    };
+
+    #[test]
+    fn formats_download_size_and_speed() {
+        assert_eq!(format_download_size(512), "512 B");
+        assert_eq!(format_download_size(256 * 1024), "256 KB");
+        assert_eq!(format_download_size(12 * 1024 * 1024 + 512 * 1024), "12.5 MB");
+
+        assert_eq!(format_download_speed(0.0), "0 B/s");
+        assert_eq!(format_download_speed(640.0 * 1024.0), "640 KB/s");
+        assert_eq!(format_download_speed(3.45 * 1_048_576.0), "3.45 MB/s");
+        assert_eq!(format_download_speed(24.8 * 1_048_576.0), "24.8 MB/s");
+
+        assert_eq!(
+            format_download_progress(
+                50 * 1_048_576,
+                Some(200 * 1_048_576),
+                12.5 * 1_048_576.0
+            ),
+            "下载中 25% (50.0 MB / 200.0 MB) · 12.5 MB/s"
+        );
+        assert_eq!(
+            format_download_progress(10 * 1_048_576, None, 512.0 * 1024.0),
+            "下载中 10.0 MB · 512 KB/s"
+        );
+    }
+
+    #[test]
+    fn progress_reporter_emits_speed_and_completion() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let report = super::progress_reporter("antigravity-desktop", tx);
+        let total = 20 * 1_048_576;
+        report(5 * 1_048_576, Some(total));
+        std::thread::sleep(std::time::Duration::from_millis(260));
+        report(12 * 1_048_576, Some(total));
+        report(total, Some(total));
+
+        let mut msgs = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            assert_eq!(ev.tool_id, "antigravity-desktop");
+            msgs.push(ev.message);
+        }
+        assert!(msgs.len() >= 2, "expected mid + complete progress messages, got {msgs:?}");
+        assert!(
+            msgs.iter().any(|m| m.contains("MB/s") || m.contains("KB/s")),
+            "expected transfer speed in progress messages: {msgs:?}"
+        );
+        assert!(
+            msgs.last().is_some_and(|m| m.starts_with("下载中 100%")),
+            "expected final 100% completion message, got {msgs:?}"
+        );
+    }
 
     #[test]
     fn reads_content_length_from_headers() {

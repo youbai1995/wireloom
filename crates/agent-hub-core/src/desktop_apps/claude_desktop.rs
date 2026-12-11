@@ -1,8 +1,6 @@
 use super::DesktopAppInfo;
 use crate::cli_manager::{InstallProgress, ProgressSink};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::Arc;
 
 const TOOL_ID: &str = "claude-desktop";
 const WINDOWS_URL: &str = "https://claude.ai/api/desktop/win32/x64/msix/latest/redirect";
@@ -122,27 +120,11 @@ async fn download_installer(sink: &ProgressSink, mirror: Option<&str>) -> anyhow
                 sink,
                 format!("从 {label} ({net_label}) 下载 Claude Desktop 安装包..."),
             );
-            let progress_sink = sink.clone();
-            let last_percent = Arc::new(AtomicI64::new(-1));
             let result = crate::download_util::download_parallel(
                 client,
                 url,
                 &partial,
-                move |done, total| {
-                    if let Some(total) = total.filter(|total| *total > 0) {
-                        let percent = (done.saturating_mul(100) / total) as i64;
-                        if last_percent.swap(percent, Ordering::Relaxed) != percent {
-                            progress(
-                                &progress_sink,
-                                format!(
-                                    "下载中 {percent}% ({}MB / {}MB)",
-                                    done / 1048576,
-                                    total / 1048576
-                                ),
-                            );
-                        }
-                    }
-                },
+                crate::download_util::progress_reporter(TOOL_ID, sink.clone()),
             )
             .await
             .and_then(|()| {

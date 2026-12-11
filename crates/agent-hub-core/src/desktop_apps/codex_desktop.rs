@@ -183,27 +183,11 @@ mod windows_impl {
     ) -> anyhow::Result<()> {
         let mut last_err = None;
         for (label, candidate_url) in crate::download_util::github_release_candidate_urls(url) {
-            let sink_clone = sink.clone();
-            let last_percent = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(-1));
             let res = crate::download_util::download_parallel(
                 client,
                 &candidate_url,
                 dest,
-                move |downloaded, total| {
-                    let Some(total) = total.filter(|t| *t > 0) else {
-                        return;
-                    };
-                    let percent = ((downloaded * 100) / total) as i64;
-                    if last_percent.swap(percent, std::sync::atomic::Ordering::Relaxed) == percent {
-                        return;
-                    }
-                    let mb = downloaded / (1024 * 1024);
-                    let total_mb = total / (1024 * 1024);
-                    let _ = sink_clone.send(InstallProgress {
-                        tool_id: TOOL_ID,
-                        message: format!("下载中 {percent}% ({mb}MB / {total_mb}MB)"),
-                    });
-                },
+                crate::download_util::progress_reporter(TOOL_ID, sink.clone()),
             )
             .await;
             match res {
@@ -410,14 +394,13 @@ mod macos_impl {
         let dest_dir = crate::tools_dir()?.join("codex-desktop");
         std::fs::create_dir_all(&dest_dir)?;
         let dmg_path = dest_dir.join("ChatGPT_Desktop_latest.dmg");
-        let bytes = client
-            .get(DMG_URL)
-            .send()
-            .await?
-            .error_for_status()?
-            .bytes()
-            .await?;
-        std::fs::write(&dmg_path, &bytes)?;
+        crate::download_util::download_parallel(
+            &client,
+            DMG_URL,
+            &dmg_path,
+            crate::download_util::progress_reporter(TOOL_ID, sink.clone()),
+        )
+        .await?;
 
         let mount_point = dest_dir.join("mount");
         std::fs::create_dir_all(&mount_point)?;

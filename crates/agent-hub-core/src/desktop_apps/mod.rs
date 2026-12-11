@@ -34,6 +34,10 @@ pub struct DesktopAppInfo {
 }
 
 const DETECT_CACHE_TTL: Duration = Duration::from_secs(30);
+// Keep negative ("not installed") caching very brief so apps installed via an
+// external DMG drag-and-drop or interactive installer are picked up right away
+// instead of staying stuck as "not installed" for 30 seconds.
+const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(2);
 
 type DetectCache = Mutex<Option<(Instant, Option<DesktopAppInfo>)>>;
 
@@ -60,14 +64,23 @@ fn antigravity_cache() -> &'static DetectCache {
 fn cached_detect(
     cache: &'static DetectCache,
     probe: fn() -> Option<DesktopAppInfo>,
+    force: bool,
 ) -> Option<DesktopAppInfo> {
-    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, ref info)) = *guard {
-        if at.elapsed() < DETECT_CACHE_TTL {
-            return info.clone();
+    if !force {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, ref info)) = *guard {
+            let ttl = if info.is_some() {
+                DETECT_CACHE_TTL
+            } else {
+                NEGATIVE_CACHE_TTL
+            };
+            if at.elapsed() < ttl {
+                return info.clone();
+            }
         }
     }
     let result = probe();
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
     *guard = Some((Instant::now(), result.clone()));
     result
 }
@@ -78,7 +91,11 @@ fn invalidate_cache(cache: &'static DetectCache) {
 }
 
 pub fn detect_claude_desktop() -> Option<DesktopAppInfo> {
-    cached_detect(claude_cache(), claude_desktop::detect)
+    cached_detect(claude_cache(), claude_desktop::detect, false)
+}
+
+pub fn detect_claude_desktop_fresh() -> Option<DesktopAppInfo> {
+    cached_detect(claude_cache(), claude_desktop::detect, true)
 }
 
 pub async fn install_claude_desktop(
@@ -97,7 +114,11 @@ pub async fn import_claude_desktop(sink: ProgressSink) -> anyhow::Result<String>
 }
 
 pub fn detect_codex_desktop() -> Option<DesktopAppInfo> {
-    cached_detect(codex_cache(), codex_desktop::detect)
+    cached_detect(codex_cache(), codex_desktop::detect, false)
+}
+
+pub fn detect_codex_desktop_fresh() -> Option<DesktopAppInfo> {
+    cached_detect(codex_cache(), codex_desktop::detect, true)
 }
 
 pub async fn install_codex_desktop(sink: ProgressSink) -> anyhow::Result<DesktopAppInfo> {
@@ -113,7 +134,11 @@ pub async fn uninstall_codex_desktop() -> anyhow::Result<()> {
 }
 
 pub fn detect_deepseek_desktop() -> Option<DesktopAppInfo> {
-    cached_detect(deepseek_cache(), deepseek_desktop::detect)
+    cached_detect(deepseek_cache(), deepseek_desktop::detect, false)
+}
+
+pub fn detect_deepseek_desktop_fresh() -> Option<DesktopAppInfo> {
+    cached_detect(deepseek_cache(), deepseek_desktop::detect, true)
 }
 
 pub async fn install_deepseek_desktop(sink: ProgressSink) -> anyhow::Result<String> {
@@ -123,7 +148,11 @@ pub async fn install_deepseek_desktop(sink: ProgressSink) -> anyhow::Result<Stri
 }
 
 pub fn detect_antigravity_desktop() -> Option<DesktopAppInfo> {
-    cached_detect(antigravity_cache(), antigravity_desktop::detect)
+    cached_detect(antigravity_cache(), antigravity_desktop::detect, false)
+}
+
+pub fn detect_antigravity_desktop_fresh() -> Option<DesktopAppInfo> {
+    cached_detect(antigravity_cache(), antigravity_desktop::detect, true)
 }
 
 pub async fn install_antigravity_desktop(

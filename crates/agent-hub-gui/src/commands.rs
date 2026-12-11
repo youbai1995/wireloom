@@ -70,11 +70,18 @@ pub fn restore_claude_desktop_gateway() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn get_claude_desktop_status() -> Option<DesktopAppInfo> {
-    tokio::task::spawn_blocking(desktop_apps::detect_claude_desktop)
-        .await
-        .ok()
-        .flatten()
+pub async fn get_claude_desktop_status(force: Option<bool>) -> Option<DesktopAppInfo> {
+    let force = force.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        if force {
+            desktop_apps::detect_claude_desktop_fresh()
+        } else {
+            desktop_apps::detect_claude_desktop()
+        }
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[tauri::command]
@@ -107,11 +114,18 @@ pub async fn launch_claude_desktop() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn get_deepseek_desktop_status() -> Option<DesktopAppInfo> {
-    tokio::task::spawn_blocking(desktop_apps::detect_deepseek_desktop)
-        .await
-        .ok()
-        .flatten()
+pub async fn get_deepseek_desktop_status(force: Option<bool>) -> Option<DesktopAppInfo> {
+    let force = force.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        if force {
+            desktop_apps::detect_deepseek_desktop_fresh()
+        } else {
+            desktop_apps::detect_deepseek_desktop()
+        }
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[tauri::command]
@@ -162,11 +176,18 @@ pub async fn launch_deepseek_desktop() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn get_antigravity_desktop_status() -> Option<DesktopAppInfo> {
-    tokio::task::spawn_blocking(desktop_apps::detect_antigravity_desktop)
-        .await
-        .ok()
-        .flatten()
+pub async fn get_antigravity_desktop_status(force: Option<bool>) -> Option<DesktopAppInfo> {
+    let force = force.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        if force {
+            desktop_apps::detect_antigravity_desktop_fresh()
+        } else {
+            desktop_apps::detect_antigravity_desktop()
+        }
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[tauri::command]
@@ -945,11 +966,18 @@ pub fn restore_cli_config(tool_id: String) -> Result<(), String> {
 /// for `"codex"` the desktop app picks it up automatically; no separate
 /// provider wiring is needed here.
 #[tauri::command]
-pub async fn get_codex_desktop_status() -> Option<DesktopAppInfo> {
-    tokio::task::spawn_blocking(desktop_apps::detect_codex_desktop)
-        .await
-        .ok()
-        .flatten()
+pub async fn get_codex_desktop_status(force: Option<bool>) -> Option<DesktopAppInfo> {
+    let force = force.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        if force {
+            desktop_apps::detect_codex_desktop_fresh()
+        } else {
+            desktop_apps::detect_codex_desktop()
+        }
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[tauri::command]

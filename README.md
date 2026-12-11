@@ -45,7 +45,7 @@ WireLoom 将**「跨客户端配置/资产同步」**与**「本机回环协议�
 
 ## 平台与状态
 
-- **Windows x64：**主要开发与测试环境，支持通过 [GitHub Releases](https://github.com/youbai1995/wireloom/releases) 获取 NSIS 安装包（`WireLoom_<version>_x64-setup.exe`）与免安装便携版（`WireLoom-<version>-windows-x64-portable.exe`）。
+- **Windows x64：**主要开发与测试环境，支持通过 [GitHub Releases](https://github.com/youbai1995/wireloom/releases) 获取 NSIS 安装包（`WireLoom_<version>_x64-setup.exe`）与免安装便携版（`WireLoom_<version>_x64-portable.exe`）。
 - **macOS：**包含 macOS 构建配置与平台实现，发版流水线同步构建 Universal（Apple Silicon + Intel）`.dmg` 安装包。
 - **Linux：**部分代码包含平台分支，目前暂不提供经过验证的 Linux 桌面分发包。
 

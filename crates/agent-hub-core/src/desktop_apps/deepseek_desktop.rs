@@ -78,26 +78,13 @@ async fn download_installer(sink: &ProgressSink, filename: &str) -> anyhow::Resu
         }
     };
     progress(sink, "从 DeepSeek 官网下载安装包...");
-    let progress_sink = sink.clone();
-    let last_percent = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(-1));
-    let result =
-        crate::download_util::download_parallel(&client, url, &temp, move |downloaded, total| {
-            let Some(total) = total.filter(|total| *total > 0) else {
-                return;
-            };
-            let percent = ((downloaded * 100) / total) as i64;
-            if last_percent.swap(percent, std::sync::atomic::Ordering::Relaxed) != percent {
-                progress(
-                    &progress_sink,
-                    format!(
-                        "下载中 {percent}% ({}MB / {}MB)",
-                        downloaded / 1048576,
-                        total / 1048576
-                    ),
-                );
-            }
-        })
-        .await;
+    let result = crate::download_util::download_parallel(
+        &client,
+        url,
+        &temp,
+        crate::download_util::progress_reporter(TOOL_ID, sink.clone()),
+    )
+    .await;
     let result = result.and_then(|()| {
         let actual = std::fs::metadata(&temp)?.len();
         anyhow::ensure!(actual > 0, "安装包为空");

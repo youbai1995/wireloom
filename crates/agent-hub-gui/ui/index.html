@@ -2098,15 +2098,35 @@
       let currentTab = "cli";
       let currentToolSubTab = "cli";
 
+      let lastDesktopAutoRefreshAt = 0;
+
+      function refreshAllDesktopCards(force = false) {
+        lastDesktopAutoRefreshAt = Date.now();
+        return Promise.all([
+          refreshClaudeDesktopCard(force),
+          refreshCodexDesktopCard(force),
+          refreshAntigravityDesktopCard(force),
+          refreshDeepSeekDesktopCard(force),
+          refreshCommonDesktopApps(),
+        ]);
+      }
+
+      function maybeAutoRefreshDesktopCards() {
+        if (currentTab !== "cli" || currentToolSubTab !== "desktop") return;
+        if (Date.now() - lastDesktopAutoRefreshAt < 1500) return;
+        refreshAllDesktopCards(true);
+      }
+
       function ensureToolSubTabLoaded(subtab) {
-        if (loadedToolSubTabs.has(subtab)) return;
+        if (loadedToolSubTabs.has(subtab)) {
+          if (subtab === "desktop") {
+            maybeAutoRefreshDesktopCards();
+          }
+          return;
+        }
         loadedToolSubTabs.add(subtab);
         if (subtab === "desktop") {
-          refreshClaudeDesktopCard();
-          refreshCodexDesktopCard();
-          refreshAntigravityDesktopCard();
-          refreshDeepSeekDesktopCard();
-          refreshCommonDesktopApps();
+          refreshAllDesktopCards(false);
         } else {
           refreshCliList();
         }
@@ -2488,16 +2508,32 @@
         });
       }
 
+      function formatDownloadSpeed(bytesPerSec) {
+        if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return "0 B/s";
+        const MB = 1048576;
+        const KB = 1024;
+        if (bytesPerSec >= 10 * MB) return `${(bytesPerSec / MB).toFixed(1)} MB/s`;
+        if (bytesPerSec >= MB) return `${(bytesPerSec / MB).toFixed(2)} MB/s`;
+        if (bytesPerSec >= KB) return `${Math.round(bytesPerSec / KB)} KB/s`;
+        return `${Math.round(bytesPerSec)} B/s`;
+      }
+
       function updateCardProgress(toolId, message) {
+        const text = message || "";
+        const speedMatch = /\s*·\s*(\d+(?:\.\d+)?\s*(?:B|KB|MB|GB)\/s)\b/i.exec(text);
+        const speedText = speedMatch ? speedMatch[1] : "";
+        const pctMatch = /(\d{1,3})%/.exec(text);
+        const displayMsg = speedMatch ? text.replace(speedMatch[0], "").trim() : text;
+
         document.querySelectorAll(`[data-progress-for="${toolId}"]`).forEach((slot) => {
           slot.hidden = false;
           const msgEl = slot.querySelector(".progress-msg");
           const pctEl = slot.querySelector(".progress-pct");
           const fillEl = slot.querySelector(".bar i");
           const stageEls = slot.querySelectorAll(".stages span");
-          if (msgEl) msgEl.textContent = message;
+          if (msgEl) msgEl.textContent = displayMsg;
 
-          const lower = (message || "").toLowerCase();
+          const lower = text.toLowerCase();
           let activeIdx = 0;
           let widthPct = 22;
           if (lower.includes("download") || lower.includes("下载") || lower.includes("fetching")) {
@@ -2516,12 +2552,11 @@
             activeIdx = 4;
             widthPct = 100;
           }
-          const match = /(\d{1,3})%/.exec(message);
-          if (match) {
-            widthPct = Math.min(100, Number(match[1]));
-            if (pctEl) pctEl.textContent = `${widthPct}%`;
+          if (pctMatch) {
+            widthPct = Math.min(100, Number(pctMatch[1]));
+            if (pctEl) pctEl.textContent = speedText ? `${speedText} · ${widthPct}%` : `${widthPct}%`;
           } else if (pctEl) {
-            pctEl.textContent = "";
+            pctEl.textContent = speedText || "";
           }
           if (fillEl) fillEl.style.width = `${widthPct}%`;
 
@@ -2545,7 +2580,7 @@
       listen("install-progress", (event) => {
         const { tool_id: toolId, message } = event.payload || {};
         if (toolId) updateCardProgress(toolId, message);
-        appendLog(`\n${message}`);
+        appendProgressLog(message || "");
         updateProgressBar(message);
       });
 
@@ -3264,11 +3299,11 @@
         return { drawer, renderPreview };
       }
 
-      async function refreshClaudeDesktopCard() {
+      async function refreshClaudeDesktopCard(force = false) {
         const container = document.getElementById("claude-desktop-card");
         try {
           const [info, unsupported, gatewayStatus, providers, active] = await Promise.all([
-            invoke("get_claude_desktop_status"),
+            invoke("get_claude_desktop_status", { force }),
             invoke("claude_desktop_unsupported_reason"),
             invoke("get_claude_desktop_gateway_status").catch(() => null),
             invoke("list_providers").catch(() => []),
@@ -3325,6 +3360,8 @@
 
           const actions = uiEl("div", "acts");
           if (info) {
+            const refreshBtn = uiButton("刷新", "i-reinstall", "btn quiet");
+            refreshBtn.onclick = () => refreshClaudeDesktopCard(true);
             const launch = uiButton("打开", "i-launch", "btn primary");
             launch.onclick = async () => {
               launch.disabled = true;
@@ -3336,7 +3373,7 @@
                 launch.disabled = false;
               }
             };
-            actions.appendChild(launch);
+            actions.append(refreshBtn, launch);
           } else if (!unsupported) {
             const mirror = document.createElement("input");
             mirror.className = "inp";
@@ -3346,6 +3383,8 @@
             const mirrorBox = uiEl("div", "app-extra");
             mirrorBox.appendChild(mirror);
             extras.push(mirrorBox);
+            const refreshBtn = uiButton("刷新", "i-reinstall", "btn quiet");
+            refreshBtn.onclick = () => refreshClaudeDesktopCard(true);
             const importBtn = uiButton("导入本地安装包", "i-folder", "btn quiet");
             importBtn.onclick = () => runClaudeDesktopInstall(importBtn, "import_claude_desktop", {});
             const download = uiButton("下载并安装", "i-download", "btn primary");
@@ -3353,7 +3392,7 @@
               runClaudeDesktopInstall(download, "install_claude_desktop", {
                 mirrorUrl: mirror.value.trim() || null,
               });
-            actions.append(importBtn, download);
+            actions.append(refreshBtn, importBtn, download);
           }
           row.appendChild(actions);
 
@@ -3448,14 +3487,14 @@
           appendLog(`\n操作失败: ${err}`, "err");
         } finally {
           resetProgressBar();
-          await refreshClaudeDesktopCard();
+          await refreshClaudeDesktopCard(true);
         }
       }
 
-      async function refreshCodexDesktopCard() {
+      async function refreshCodexDesktopCard(force = false) {
         const container = document.getElementById("codex-desktop-card");
         const [info, providers, active] = await Promise.all([
-          invoke("get_codex_desktop_status"),
+          invoke("get_codex_desktop_status", { force }),
           invoke("list_providers").catch(() => []),
           invoke("get_active_selection").catch(() => null),
         ]);
@@ -3565,12 +3604,12 @@
         container.replaceChildren(item);
       }
 
-      async function refreshAntigravityDesktopCard() {
+      async function refreshAntigravityDesktopCard(force = false) {
         const container = document.getElementById("antigravity-desktop-card");
         if (!container) return;
         try {
           const [info, unsupported, providers, active] = await Promise.all([
-            invoke("get_antigravity_desktop_status").catch(() => null),
+            invoke("get_antigravity_desktop_status", { force }).catch(() => null),
             invoke("antigravity_desktop_unsupported_reason").catch(() => null),
             invoke("list_providers").catch(() => []),
             invoke("get_active_selection").catch(() => null),
@@ -3615,7 +3654,7 @@
           const extras = [];
           if (info) {
             const refreshBtn = uiButton("刷新", "i-reinstall", "btn quiet");
-            refreshBtn.onclick = () => refreshAntigravityDesktopCard();
+            refreshBtn.onclick = () => refreshAntigravityDesktopCard(true);
             const launchBtn = uiButton("打开", "i-launch", "btn primary");
             launchBtn.onclick = async () => {
               launchBtn.disabled = true;
@@ -3652,10 +3691,12 @@
                 appendLog(`\n操作失败: ${err}`, "err");
               } finally {
                 resetProgressBar();
-                await refreshAntigravityDesktopCard();
+                await refreshAntigravityDesktopCard(true);
               }
             };
 
+            const refreshBtn = uiButton("刷新", "i-reinstall", "btn quiet");
+            refreshBtn.onclick = () => refreshAntigravityDesktopCard(true);
             const importBtn = uiButton("导入本地安装包", "i-folder", "btn quiet");
             importBtn.onclick = () =>
               runAgyDesktopInstall(importBtn, "import_antigravity_desktop", {});
@@ -3664,7 +3705,7 @@
               runAgyDesktopInstall(installBtn, "install_antigravity_desktop", {
                 mirrorUrl: mirror.value.trim() || null,
               });
-            actions.append(importBtn, installBtn);
+            actions.append(refreshBtn, importBtn, installBtn);
           }
           row.appendChild(actions);
           item.appendChild(row);
@@ -3745,10 +3786,10 @@
         }
       }
 
-      async function refreshDeepSeekDesktopCard() {
+      async function refreshDeepSeekDesktopCard(force = false) {
         const container = document.getElementById("deepseek-desktop-card");
         const [info, unsupported, gatewayStatus, providers, active] = await Promise.all([
-          invoke("get_deepseek_desktop_status"),
+          invoke("get_deepseek_desktop_status", { force }),
           invoke("deepseek_desktop_unsupported_reason"),
           invoke("get_deepseek_desktop_gateway_status").catch(() => null),
           invoke("list_providers").catch(() => []),
@@ -3795,7 +3836,7 @@
         const actions = uiEl("div", "acts");
         if (info) {
           const refreshBtn = uiButton("刷新", "i-reinstall", "btn quiet");
-          refreshBtn.onclick = () => refreshDeepSeekDesktopCard();
+          refreshBtn.onclick = () => refreshDeepSeekDesktopCard(true);
           const launchBtn = uiButton("打开", "i-launch", "btn primary");
           launchBtn.onclick = async () => {
             launchBtn.disabled = true;
@@ -3809,6 +3850,8 @@
           };
           actions.append(refreshBtn, launchBtn);
         } else if (!unsupported) {
+          const refreshBtn = uiButton("刷新", "i-reinstall", "btn quiet");
+          refreshBtn.onclick = () => refreshDeepSeekDesktopCard(true);
           const installBtn = uiButton("下载官方安装器", "i-external", "btn quiet");
           installBtn.onclick = async () => {
             installBtn.disabled = true;
@@ -3824,10 +3867,10 @@
               appendLog(`\n下载或打开失败: ${err}`, "err");
             } finally {
               resetProgressBar();
-              await refreshDeepSeekDesktopCard();
+              await refreshDeepSeekDesktopCard(true);
             }
           };
-          actions.appendChild(installBtn);
+          actions.append(refreshBtn, installBtn);
         }
         row.appendChild(actions);
         item.appendChild(row);
@@ -3981,7 +4024,7 @@
           appendLog(`\n安装失败: ${err}`, "err");
         } finally {
           resetProgressBar();
-          await refreshCodexDesktopCard();
+          await refreshCodexDesktopCard(true);
         }
       }
 
@@ -3993,7 +4036,7 @@
         } catch (err) {
           alert(`卸载失败: ${err}`);
         } finally {
-          await refreshCodexDesktopCard();
+          await refreshCodexDesktopCard(true);
         }
       }
 
@@ -4023,6 +4066,26 @@
           log.appendChild(document.createTextNode(text));
         }
         log.scrollTop = log.scrollHeight;
+      }
+
+      function appendProgressLog(message) {
+        const isLiveDownload = /^下载中\s/.test(message);
+        const log = document.getElementById("install-log");
+        if (isLiveDownload && log.lastChild && log.lastChild.dataset?.liveDownload === "1") {
+          log.lastChild.textContent = `\n${message}`;
+          log.scrollTop = log.scrollHeight;
+          return;
+        }
+        if (isLiveDownload) {
+          log.style.display = "block";
+          const span = document.createElement("span");
+          span.dataset.liveDownload = "1";
+          span.textContent = `\n${message}`;
+          log.appendChild(span);
+          log.scrollTop = log.scrollHeight;
+          return;
+        }
+        appendLog(`\n${message}`);
       }
 
       async function installTool(toolId, btn) {
@@ -4659,18 +4722,44 @@
           setBtnLabel(btn, "下载中…");
           let downloaded = 0;
           let contentLength = 0;
+          let startedAt = Date.now();
+          let lastSampleAt = startedAt;
+          let lastSampleBytes = 0;
+          let smoothedBps = 0;
+          let lastUiAt = 0;
           await update.downloadAndInstall((event) => {
             switch (event.event) {
               case "Started":
                 contentLength = event.data.contentLength || 0;
+                startedAt = Date.now();
+                lastSampleAt = startedAt;
+                lastSampleBytes = 0;
+                smoothedBps = 0;
+                lastUiAt = 0;
                 break;
-              case "Progress":
+              case "Progress": {
                 downloaded += event.data.chunkLength;
+                const now = Date.now();
+                const sampleDt = (now - lastSampleAt) / 1000;
+                if (sampleDt >= 0.25) {
+                  const instBps = (downloaded - lastSampleBytes) / sampleDt;
+                  smoothedBps = smoothedBps > 0 ? smoothedBps * 0.65 + instBps * 0.35 : instBps;
+                  lastSampleAt = now;
+                  lastSampleBytes = downloaded;
+                }
+                const done = contentLength > 0 && downloaded >= contentLength;
+                if (!done && now - lastUiAt < 300) break;
+                lastUiAt = now;
+                const bps = smoothedBps > 0 ? smoothedBps : downloaded / Math.max(0.05, (now - startedAt) / 1000);
+                const speed = formatDownloadSpeed(bps);
                 if (contentLength) {
-                  const percent = Math.round((downloaded / contentLength) * 100);
-                  setBtnLabel(btn, `下载中 ${percent}%…`);
+                  const percent = Math.min(100, Math.round((downloaded / contentLength) * 100));
+                  setBtnLabel(btn, `下载中 ${percent}% · ${speed}…`);
+                } else {
+                  setBtnLabel(btn, `下载中 ${speed}…`);
                 }
                 break;
+              }
               case "Finished":
                 setBtnLabel(btn, "安装中…");
                 break;
@@ -5746,6 +5835,10 @@
       initSessions();
       initRequestLog();
       initTabs();
+      window.addEventListener("focus", () => maybeAutoRefreshDesktopCards());
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") maybeAutoRefreshDesktopCards();
+      });
     </script>
   </body>
 </html>

@@ -167,32 +167,19 @@ async fn download_from_url(
     dest: &Path,
     sink: &ProgressSink,
 ) -> anyhow::Result<PathBuf> {
-    let progress_sink = sink.clone();
-    let last_percent = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(-1));
-    let result =
-        crate::download_util::download_parallel(client, url, temp, move |downloaded, total| {
-            let Some(total) = total.filter(|total| *total > 0) else {
-                return;
-            };
-            let percent = ((downloaded * 100) / total) as i64;
-            if last_percent.swap(percent, std::sync::atomic::Ordering::Relaxed) != percent {
-                progress(
-                    &progress_sink,
-                    format!(
-                        "下载中 {percent}% ({}MB / {}MB)",
-                        downloaded / 1048576,
-                        total / 1048576
-                    ),
-                );
-            }
-        })
-        .await
-        .and_then(|()| {
-            let actual = std::fs::metadata(temp)?.len();
-            anyhow::ensure!(actual > 1024, "下载的安装包文件过小或不完整");
-            std::fs::rename(temp, dest)?;
-            Ok(())
-        });
+    let result = crate::download_util::download_parallel(
+        client,
+        url,
+        temp,
+        crate::download_util::progress_reporter(TOOL_ID, sink.clone()),
+    )
+    .await
+    .and_then(|()| {
+        let actual = std::fs::metadata(temp)?.len();
+        anyhow::ensure!(actual > 1024, "下载的安装包文件过小或不完整");
+        std::fs::rename(temp, dest)?;
+        Ok(())
+    });
 
     if let Err(err) = result {
         let _ = std::fs::remove_file(temp);
@@ -312,6 +299,45 @@ pub(crate) fn is_agy_desktop_display_name(raw: &str) -> bool {
         .chars()
         .next()
         .is_some_and(|c| c.is_ascii_digit())
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn parse_macos_plist_json(json: &serde_json::Value, require_bundle_match: bool) -> Option<String> {
+    let bundle_id = json
+        .get("CFBundleIdentifier")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let bundle_name = json
+        .get("CFBundleName")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let display_name = json
+        .get("CFBundleDisplayName")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    if require_bundle_match {
+        let id_lower = bundle_id.to_ascii_lowercase();
+        let id_matches =
+            id_lower == "com.google.antigravity" || id_lower.starts_with("com.google.antigravity.");
+        let name_matches = id_lower.contains("antigravity")
+            && (is_agy_desktop_display_name(bundle_name)
+                || is_agy_desktop_display_name(display_name));
+        if !id_matches && !name_matches {
+            return None;
+        }
+    }
+
+    let version = json
+        .get("CFBundleShortVersionString")
+        .and_then(|v| v.as_str())
+        .or_else(|| json.get("CFBundleVersion").and_then(|v| v.as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("已安装")
+        .to_string();
+    Some(version)
 }
 
 #[cfg(windows)]
@@ -504,27 +530,33 @@ mod windows_impl {
 #[cfg(target_os = "macos")]
 mod macos_impl {
     use super::*;
+    use std::process::Stdio;
 
-    pub fn detect() -> Option<DesktopAppInfo> {
-        if unsupported_reason().is_some() {
+    fn read_plist_json(plist: &Path) -> Option<serde_json::Value> {
+        let output = std::process::Command::new("plutil")
+            .args(["-convert", "json", "-o", "-"])
+            .arg(plist)
+            .output()
+            .ok()?;
+        if !output.status.success() {
             return None;
         }
-        let mut candidates = vec![PathBuf::from("/Applications/Antigravity.app")];
-        if let Some(base) = directories::BaseDirs::new() {
-            candidates.push(base.home_dir().join("Applications/Antigravity.app"));
+        serde_json::from_slice(&output.stdout).ok()
+    }
+
+    fn inspect_app_bundle(app: &Path, require_bundle_match: bool) -> Option<DesktopAppInfo> {
+        let plist = app.join("Contents/Info.plist");
+        if !app.is_dir() || !plist.is_file() {
+            return None;
         }
-        for app in candidates {
-            let plist = app.join("Contents/Info.plist");
-            if !app.is_dir() || !plist.is_file() {
-                continue;
-            }
-            if app
-                .join("Contents/Resources/app/product.json")
-                .exists()
-            {
-                continue;
-            }
-            let version = std::process::Command::new("/usr/libexec/PlistBuddy")
+        // Exclude legacy VS Code-based Antigravity IDE bundles.
+        if app.join("Contents/Resources/app/product.json").exists() {
+            return None;
+        }
+        let version = if let Some(json) = read_plist_json(&plist) {
+            parse_macos_plist_json(&json, require_bundle_match)?
+        } else if !require_bundle_match {
+            std::process::Command::new("/usr/libexec/PlistBuddy")
                 .args(["-c", "Print :CFBundleShortVersionString"])
                 .arg(&plist)
                 .output()
@@ -532,25 +564,202 @@ mod macos_impl {
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "已安装".to_string());
-            return Some(DesktopAppInfo {
-                version,
-                install_location: app.clone(),
-                executable_path: app,
-            });
+                .unwrap_or_else(|| "已安装".to_string())
+        } else {
+            return None;
+        };
+        Some(DesktopAppInfo {
+            version,
+            install_location: app.to_path_buf(),
+            executable_path: app.to_path_buf(),
+        })
+    }
+
+    fn application_dirs() -> Vec<PathBuf> {
+        let mut dirs = vec![PathBuf::from("/Applications")];
+        if let Some(base) = directories::BaseDirs::new() {
+            dirs.push(base.home_dir().join("Applications"));
+        }
+        dirs
+    }
+
+    pub fn detect() -> Option<DesktopAppInfo> {
+        if unsupported_reason().is_some() {
+            return None;
+        }
+        let app_dirs = application_dirs();
+        for dir in &app_dirs {
+            for name in ["Antigravity.app", "Google Antigravity.app"] {
+                if let Some(info) = inspect_app_bundle(&dir.join(name), false) {
+                    return Some(info);
+                }
+            }
+        }
+        // Fallback scan in case the app bundle was renamed (e.g. `Antigravity 2.app`).
+        for dir in &app_dirs {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().is_none_or(|ext| ext != "app") {
+                    continue;
+                }
+                let file_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if !file_name.contains("antigravity") {
+                    continue;
+                }
+                if let Some(info) = inspect_app_bundle(&path, true) {
+                    return Some(info);
+                }
+            }
         }
         None
     }
 
+    fn find_app_in_mount(mount_point: &Path) -> Option<PathBuf> {
+        for name in ["Antigravity.app", "Google Antigravity.app"] {
+            let candidate = mount_point.join(name);
+            if inspect_app_bundle(&candidate, false).is_some() {
+                return Some(candidate);
+            }
+        }
+        let entries = std::fs::read_dir(mount_point).ok()?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "app")
+                && inspect_app_bundle(&path, true).is_some()
+            {
+                return Some(path);
+            }
+        }
+        None
+    }
+
+    async fn copy_bundle_into_dir(source: &Path, target_dir: &Path) -> anyhow::Result<PathBuf> {
+        std::fs::create_dir_all(target_dir)?;
+        let bundle_name = source
+            .file_name()
+            .ok_or_else(|| anyhow::anyhow!("安装包内的 .app 路径无效"))?;
+        let dest = target_dir.join(bundle_name);
+        let staging = target_dir.join(format!(
+            ".wireloom-install-{}.app",
+            uuid::Uuid::new_v4()
+        ));
+        let backup = target_dir.join(format!(
+            ".wireloom-backup-{}.app",
+            uuid::Uuid::new_v4()
+        ));
+
+        let status = tokio::process::Command::new("ditto")
+            .arg(source)
+            .arg(&staging)
+            .status()
+            .await?;
+        if !status.success() {
+            let _ = std::fs::remove_dir_all(&staging);
+            anyhow::bail!("ditto 复制应用失败（退出码：{status}）");
+        }
+
+        let had_existing = dest.exists();
+        if had_existing {
+            if let Err(err) = std::fs::rename(&dest, &backup) {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(err.into());
+            }
+        }
+
+        if let Err(err) = std::fs::rename(&staging, &dest) {
+            let _ = std::fs::remove_dir_all(&staging);
+            if had_existing {
+                let _ = std::fs::rename(&backup, &dest);
+            }
+            return Err(err.into());
+        }
+
+        if had_existing {
+            let _ = std::fs::remove_dir_all(&backup);
+        }
+        Ok(dest)
+    }
+
+    async fn try_auto_install_dmg(installer: &Path, sink: &ProgressSink) -> anyhow::Result<DesktopAppInfo> {
+        let mount_point = crate::tools_dir()?
+            .join(TOOL_ID)
+            .join(format!("mount-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&mount_point)?;
+
+        progress(sink, "正在挂载 Antigravity 磁盘映像...");
+        let attach = tokio::process::Command::new("hdiutil")
+            .args(["attach", "-nobrowse", "-readonly", "-mountpoint"])
+            .arg(&mount_point)
+            .arg(installer)
+            .stdin(Stdio::null())
+            .output()
+            .await?;
+        if !attach.status.success() {
+            let _ = std::fs::remove_dir_all(&mount_point);
+            anyhow::bail!(
+                "hdiutil attach 失败: {}",
+                String::from_utf8_lossy(&attach.stderr).trim()
+            );
+        }
+
+        let install_res: anyhow::Result<PathBuf> = async {
+            let source = find_app_in_mount(&mount_point)
+                .ok_or_else(|| anyhow::anyhow!("磁盘映像中未找到 Antigravity.app"))?;
+            progress(sink, "正在将 Antigravity.app 安装到应用程序目录...");
+            let mut last_err = None;
+            for dir in application_dirs() {
+                match copy_bundle_into_dir(&source, &dir).await {
+                    Ok(installed) => return Ok(installed),
+                    Err(err) => last_err = Some(err),
+                }
+            }
+            Err(last_err.unwrap_or_else(|| anyhow::anyhow!("无法写入应用程序目录")))
+        }
+        .await;
+
+        let detach = tokio::process::Command::new("hdiutil")
+            .args(["detach"])
+            .arg(&mount_point)
+            .output()
+            .await;
+        if !detach.is_ok_and(|o| o.status.success()) {
+            let _ = tokio::process::Command::new("hdiutil")
+                .args(["detach", "-force"])
+                .arg(&mount_point)
+                .output()
+                .await;
+        }
+        let _ = std::fs::remove_dir_all(&mount_point);
+
+        let installed_path = install_res?;
+        detect()
+            .or_else(|| inspect_app_bundle(&installed_path, false))
+            .ok_or_else(|| anyhow::anyhow!("应用已复制但未能检测到安装结果"))
+    }
+
     pub async fn install_file(installer: &Path, sink: &ProgressSink) -> anyhow::Result<String> {
         anyhow::ensure!(installer.is_file(), "安装包文件不存在");
-        let status = std::process::Command::new("open").arg(installer).status()?;
-        anyhow::ensure!(status.success(), "无法打开 Antigravity 官方磁盘映像");
-        progress(
-            sink,
-            "已打开官方磁盘映像，请将 Antigravity.app 拖入 Applications 完成安装后刷新状态。",
-        );
-        Ok("已打开官方磁盘映像，请将 Antigravity.app 拖入 Applications 完成安装后刷新状态。".to_string())
+        match try_auto_install_dmg(installer, sink).await {
+            Ok(info) => {
+                let msg = format!("Google Antigravity 桌面版 {} 安装完成。", info.version);
+                progress(sink, msg.as_str());
+                Ok(msg)
+            }
+            Err(_) => {
+                let status = std::process::Command::new("open").arg(installer).status()?;
+                anyhow::ensure!(status.success(), "无法打开 Antigravity 官方磁盘映像");
+                let msg = "已打开官方磁盘映像，请将 Antigravity.app 拖入 Applications 完成安装后点击“刷新”。".to_string();
+                progress(sink, msg.as_str());
+                Ok(msg)
+            }
+        }
     }
 
     pub fn pick_installer() -> anyhow::Result<Option<PathBuf>> {
@@ -651,5 +860,29 @@ mod tests {
         assert!(validate_mirror("https://github.com/youbai1995/antigravity-desktop-mirror/releases/download/v2.39.0/Antigravity-x64.exe").is_ok());
         assert!(validate_mirror("http://insecure.example.com/Antigravity.exe").is_err());
         assert!(validate_mirror("https://user:pass@example.com/Antigravity.exe").is_err());
+    }
+
+    #[test]
+    fn parses_macos_plist_metadata() {
+        let valid = serde_json::json!({
+            "CFBundleIdentifier": "com.google.antigravity",
+            "CFBundleName": "Antigravity",
+            "CFBundleDisplayName": "Antigravity",
+            "CFBundleShortVersionString": "2.39.0"
+        });
+        assert_eq!(parse_macos_plist_json(&valid, true).as_deref(), Some("2.39.0"));
+
+        let fallback_ver = serde_json::json!({
+            "CFBundleIdentifier": "com.google.antigravity.desktop",
+            "CFBundleVersion": "2.40.0"
+        });
+        assert_eq!(parse_macos_plist_json(&fallback_ver, true).as_deref(), Some("2.40.0"));
+
+        let unrelated = serde_json::json!({
+            "CFBundleIdentifier": "com.example.other",
+            "CFBundleName": "Antigravity IDE",
+            "CFBundleShortVersionString": "1.0.0"
+        });
+        assert!(parse_macos_plist_json(&unrelated, true).is_none());
     }
 }

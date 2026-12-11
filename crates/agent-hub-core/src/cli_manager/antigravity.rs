@@ -564,27 +564,11 @@ impl AntigravityTool {
                     artifact.source_label, url_label
                 ),
             });
-            let progress_sink = progress.clone();
-            let last_percent = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(-1));
             let dl_res = crate::download_util::download_parallel(
                 &client,
                 candidate_url,
                 &temp_archive,
-                move |done, total| {
-                    if let Some(total) = total.filter(|t| *t > 0) {
-                        let pct = ((done * 100) / total) as i64;
-                        if last_percent.swap(pct, std::sync::atomic::Ordering::Relaxed) != pct {
-                            let _ = progress_sink.send(InstallProgress {
-                                tool_id: "antigravity",
-                                message: format!(
-                                    "下载中 {pct}% ({}MB / {}MB)",
-                                    done / 1048576,
-                                    total / 1048576
-                                ),
-                            });
-                        }
-                    }
-                },
+                crate::download_util::progress_reporter("antigravity", progress.clone()),
             )
             .await;
 

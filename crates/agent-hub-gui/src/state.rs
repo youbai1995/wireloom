@@ -4,13 +4,19 @@ use tokio::sync::Mutex;
 /// Holds the currently running proxy so it can be restarted after provider changes.
 pub struct AppState {
     proxy: Mutex<Option<ProxyHandle>>,
+    provider_sync: Mutex<()>,
 }
 
 impl AppState {
     pub fn new() -> Self {
         Self {
             proxy: Mutex::new(None),
+            provider_sync: Mutex::new(()),
         }
+    }
+
+    pub async fn lock_provider_sync(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.provider_sync.lock().await
     }
 
     pub async fn proxy_port(&self) -> Option<u16> {

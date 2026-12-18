@@ -1,5 +1,6 @@
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub const PROXY_PORT_FILE_NAME: &str = "proxy.port";
@@ -79,6 +80,73 @@ pub fn build_http_client(
     Ok(builder.build()?)
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
+/// Rich presentation & billing metadata parsed from upstream `GET /models`
+/// entries and cached per-provider in `providers.json`.
+///
+/// Every field is optional and omitted when empty/false. Billing fields are
+/// populated strictly when the upstream `/models` payload reports them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_length: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub supports_vision: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub supports_reasoning: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discount_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+impl ModelMetadata {
+    pub fn is_empty(&self) -> bool {
+        self.display_name.is_none()
+            && self.vendor.is_none()
+            && self.group.is_none()
+            && self.context_length.is_none()
+            && self.max_output_tokens.is_none()
+            && !self.supports_vision
+            && !self.supports_reasoning
+            && self.billing_label.is_none()
+            && self.billing_detail.is_none()
+            && self.discount_label.is_none()
+            && self.description.is_none()
+            && self.tags.is_empty()
+    }
+}
+
+/// One model returned by `GET {base_url}/models`, pairing its normalized id
+/// with any metadata the upstream endpoint advertised.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchedModel {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "ModelMetadata::is_empty")]
+    pub meta: ModelMetadata,
+}
+
 /// One configured upstream model provider (an OpenAI-compatible Chat
 /// Completions endpoint). Users can save any number of these and pick
 /// which one is active per CLI tool.
@@ -118,6 +186,14 @@ pub struct ProviderProfile {
     /// through `providers.json`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
+    /// Cached per-model metadata fetched from upstream `/models` (vendor,
+    /// capabilities, upstream-reported billing). Keyed by model id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_meta: BTreeMap<String, ModelMetadata>,
+    /// Whether background / on-open refreshes should automatically add newly
+    /// advertised upstream models and prune retired ones. Defaults to `true`.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub auto_sync_models: bool,
     /// One of `official` / `aggregator` / `third_party` / `custom`. Free-form
     /// (unknown values just render as a neutral badge), so adding a category
     /// never needs a migration.
@@ -167,6 +243,10 @@ pub struct ProviderInput {
     pub opus_model: Option<String>,
     #[serde(default)]
     pub models: Vec<String>,
+    #[serde(default)]
+    pub model_meta: BTreeMap<String, ModelMetadata>,
+    #[serde(default)]
+    pub auto_sync_models: Option<bool>,
 }
 
 /// `None`, `Some("")` and `Some("  ")` all mean "this tier is not overridden".
@@ -187,6 +267,46 @@ const MAX_MODELS: usize = 200;
 /// list. Order is preserved on purpose: Desktop routes are numbered by
 /// position, so a stable order keeps an already-picked route id pointing at the
 /// same upstream model after an edit.
+fn normalize_model_meta(
+    raw: BTreeMap<String, ModelMetadata>,
+    main_model: &str,
+    haiku: &Option<String>,
+    sonnet: &Option<String>,
+    opus: &Option<String>,
+    models: &[String],
+) -> BTreeMap<String, ModelMetadata> {
+    let mut allowed: HashSet<String> = HashSet::new();
+    let mut allow_id = |id: &str| {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() {
+            allowed.insert(trimmed.to_string());
+            let (bare, _) = crate::desktop_apps::claude_desktop_models::strip_one_m(trimmed);
+            if !bare.is_empty() {
+                allowed.insert(bare.to_string());
+            }
+        }
+    };
+    allow_id(main_model);
+    for tier in [haiku, sonnet, opus].into_iter().flatten() {
+        allow_id(tier);
+    }
+    for m in models {
+        allow_id(m);
+    }
+    let mut out = BTreeMap::new();
+    for (k, meta) in raw {
+        let key = k.trim();
+        if key.is_empty() || meta.is_empty() {
+            continue;
+        }
+        let (bare, _) = crate::desktop_apps::claude_desktop_models::strip_one_m(key);
+        if allowed.contains(key) || allowed.contains(bare) {
+            out.insert(key.to_string(), meta);
+        }
+    }
+    out
+}
+
 fn normalize_models(raw: Vec<String>) -> Vec<String> {
     let bare_set: std::collections::HashSet<String> = raw
         .iter()
@@ -599,9 +719,19 @@ pub async fn fetch_models_with_options(
     protocol: ProviderProtocol,
     proxy_url: Option<&str>,
 ) -> anyhow::Result<Vec<String>> {
+    let catalog = fetch_models_catalog_with_options(base_url, api_key, protocol, proxy_url).await?;
+    Ok(catalog.into_iter().map(|m| m.id).collect())
+}
+
+pub async fn fetch_models_catalog_with_options(
+    base_url: &str,
+    api_key: &str,
+    protocol: ProviderProtocol,
+    proxy_url: Option<&str>,
+) -> anyhow::Result<Vec<FetchedModel>> {
     let resp = models_endpoint_response(base_url, api_key, protocol, proxy_url).await?;
     let body: serde_json::Value = resp.json().await.context("模型列表响应不是合法 JSON")?;
-    parse_models_value(&body)
+    parse_models_catalog_value(&body)
 }
 
 async fn models_endpoint_response(
@@ -639,42 +769,83 @@ async fn models_endpoint_response(
     }
 }
 
-pub(crate) fn parse_models_value(body: &serde_json::Value) -> anyhow::Result<Vec<String>> {
+pub(crate) fn parse_models_catalog_value(
+    body: &serde_json::Value,
+) -> anyhow::Result<Vec<FetchedModel>> {
     let entries = body
         .get("data")
         .and_then(serde_json::Value::as_array)
         .or_else(|| body.as_array())
         .context("模型列表响应缺少 data 数组")?;
-    let models = entries
+    let raw_items: Vec<FetchedModel> = entries
         .iter()
-        .filter_map(advertised_model)
-        .collect::<Vec<_>>();
-    anyhow::ensure!(!models.is_empty(), "供应商没有返回任何模型");
-    Ok(normalize_models(models))
+        .filter_map(advertised_model_entry)
+        .collect();
+    anyhow::ensure!(!raw_items.is_empty(), "供应商没有返回任何模型");
+
+    let bare_set: HashSet<String> = raw_items
+        .iter()
+        .map(|m| {
+            crate::desktop_apps::claude_desktop_models::strip_one_m(m.id.trim())
+                .0
+                .to_string()
+        })
+        .filter(|m| !m.is_empty() && !m.starts_with("anthropic/"))
+        .collect();
+
+    let mut out: Vec<FetchedModel> = Vec::new();
+    for item in raw_items {
+        let model = item.id.trim();
+        if model.is_empty() || out.iter().any(|kept| kept.id == model) {
+            continue;
+        }
+        let (bare, _) = crate::desktop_apps::claude_desktop_models::strip_one_m(model);
+        if let Some(unprefixed) = bare.strip_prefix("anthropic/") {
+            if bare_set.contains(unprefixed) {
+                continue;
+            }
+        }
+        if out.len() == MAX_MODELS {
+            break;
+        }
+        out.push(FetchedModel {
+            id: model.to_string(),
+            meta: item.meta,
+        });
+    }
+    Ok(out)
 }
 
 /// `(id, supports_1m)` for one `/models` entry, or `None` when it carries no
 /// usable id.
+#[cfg(test)]
 fn advertised_model(entry: &serde_json::Value) -> Option<String> {
+    advertised_model_entry(entry).map(|item| item.id)
+}
+
+fn advertised_model_entry(entry: &serde_json::Value) -> Option<FetchedModel> {
     if let Some(id) = entry.as_str() {
-        return advertised_id(id, false);
+        return advertised_id(id, false).map(|id| FetchedModel {
+            id,
+            meta: ModelMetadata::default(),
+        });
     }
-    let id = ["id", "name", "model"]
+    let raw_id = ["id", "name", "model"]
         .iter()
         .find_map(|key| entry.get(key).and_then(serde_json::Value::as_str))?;
+    let context_length = extract_context_length(entry);
     let one_m = entry
         .get("supports_1m")
         .and_then(serde_json::Value::as_bool)
         == Some(true)
         || entry
-            .get("context_length")
-            .and_then(serde_json::Value::as_u64)
-            >= Some(1_000_000)
-        || entry
-            .get("max_input_tokens")
-            .and_then(serde_json::Value::as_u64)
-            >= Some(1_000_000);
-    advertised_id(id, one_m)
+            .get("supports1m")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+        || context_length >= Some(1_000_000);
+    let id = advertised_id(raw_id, one_m)?;
+    let meta = extract_model_metadata(entry, raw_id.trim(), &id, context_length);
+    Some(FetchedModel { id, meta })
 }
 
 fn advertised_id(id: &str, supports_1m: bool) -> Option<String> {
@@ -687,6 +858,589 @@ fn advertised_id(id: &str, supports_1m: bool) -> Option<String> {
         true => format!("{base}[1m]"),
         false => base.to_string(),
     })
+}
+
+fn json_non_empty_str<'a>(val: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    val.get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn json_u64(val: &serde_json::Value, key: &str) -> Option<u64> {
+    let v = val.get(key)?;
+    v.as_u64()
+        .or_else(|| v.as_i64().and_then(|n| u64::try_from(n).ok()))
+        .or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f as u64))
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+}
+
+fn json_f64(val: &serde_json::Value, key: &str) -> Option<f64> {
+    let v = val.get(key)?;
+    value_to_f64(v)
+}
+
+fn value_to_f64(v: &serde_json::Value) -> Option<f64> {
+    v.as_f64()
+        .or_else(|| v.as_i64().map(|n| n as f64))
+        .or_else(|| v.as_u64().map(|n| n as f64))
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+        .filter(|f| f.is_finite())
+}
+
+fn extract_context_length(entry: &serde_json::Value) -> Option<u64> {
+    for key in [
+        "context_length",
+        "max_input_tokens",
+        "context_window",
+        "max_context_tokens",
+    ] {
+        if let Some(n) = json_u64(entry, key).filter(|n| *n > 0) {
+            return Some(n);
+        }
+    }
+    entry
+        .get("top_provider")
+        .and_then(|tp| json_u64(tp, "context_length"))
+        .filter(|n| *n > 0)
+}
+
+fn extract_max_output_tokens(entry: &serde_json::Value) -> Option<u64> {
+    for key in ["max_output_tokens", "max_completion_tokens", "max_tokens"] {
+        if let Some(n) = json_u64(entry, key).filter(|n| *n > 0) {
+            return Some(n);
+        }
+    }
+    entry
+        .get("top_provider")
+        .and_then(|tp| json_u64(tp, "max_completion_tokens"))
+        .filter(|n| *n > 0)
+}
+
+fn cap_supported(caps: &serde_json::Value, key: &str) -> bool {
+    let Some(v) = caps.get(key) else {
+        return false;
+    };
+    v.as_bool() == Some(true)
+        || v.get("supported").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+fn array_contains_any(val: Option<&serde_json::Value>, needles: &[&str]) -> bool {
+    let Some(arr) = val.and_then(serde_json::Value::as_array) else {
+        return false;
+    };
+    arr.iter().any(|item| {
+        item.as_str().is_some_and(|s| {
+            let low = s.trim().to_ascii_lowercase();
+            needles.iter().any(|needle| low.contains(needle))
+        })
+    })
+}
+
+fn extract_supports_vision(entry: &serde_json::Value) -> bool {
+    for key in [
+        "supports_vision",
+        "vision",
+        "supports_image",
+        "supports_images",
+        "image_input",
+        "multimodal",
+    ] {
+        if entry.get(key).and_then(serde_json::Value::as_bool) == Some(true) {
+            return true;
+        }
+    }
+    if let Some(caps) = entry.get("capabilities") {
+        if cap_supported(caps, "vision")
+            || cap_supported(caps, "image")
+            || cap_supported(caps, "images")
+            || cap_supported(caps, "image_input")
+            || array_contains_any(Some(caps), &["image", "vision", "multimodal"])
+        {
+            return true;
+        }
+    }
+    if array_contains_any(entry.get("input_modalities"), &["image", "vision"])
+        || array_contains_any(entry.get("modalities"), &["image", "vision"])
+        || array_contains_any(entry.get("supported_modalities"), &["image", "vision"])
+    {
+        return true;
+    }
+    if let Some(arch) = entry.get("architecture") {
+        if array_contains_any(arch.get("input_modalities"), &["image", "vision"]) {
+            return true;
+        }
+        if arch
+            .get("modality")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|m| m.to_ascii_lowercase().contains("image"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn extract_supports_reasoning(entry: &serde_json::Value) -> bool {
+    for key in [
+        "reasoning",
+        "supports_reasoning",
+        "thinking",
+        "supports_thinking",
+    ] {
+        if entry.get(key).and_then(serde_json::Value::as_bool) == Some(true) {
+            return true;
+        }
+    }
+    if let Some(caps) = entry.get("capabilities") {
+        if cap_supported(caps, "reasoning")
+            || cap_supported(caps, "thinking")
+            || array_contains_any(Some(caps), &["reasoning", "thinking"])
+        {
+            return true;
+        }
+    }
+    if entry
+        .get("supported_reasoning_levels")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|a| !a.is_empty())
+    {
+        return true;
+    }
+    array_contains_any(entry.get("supported_parameters"), &["reasoning"])
+}
+
+fn format_compact_number(v: f64) -> String {
+    if !v.is_finite() {
+        return String::new();
+    }
+    let rounded = if v.abs() >= 100.0 {
+        (v * 10.0).round() / 10.0
+    } else if v.abs() >= 1.0 {
+        (v * 100.0).round() / 100.0
+    } else {
+        (v * 1000.0).round() / 1000.0
+    };
+    let s = if rounded.fract().abs() < 1e-9 {
+        format!("{rounded:.0}")
+    } else {
+        let formatted = format!("{rounded:.3}");
+        formatted
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
+    };
+    if s == "-0" {
+        "0".to_string()
+    } else {
+        s
+    }
+}
+
+fn format_discount_value(v: &serde_json::Value) -> Option<String> {
+    if let Some(s) = v.as_str() {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Ok(num) = trimmed.parse::<f64>() {
+            return format_discount_num(num);
+        }
+        if let Some(pct_str) = trimmed.strip_suffix('%') {
+            if let Ok(pct) = pct_str.trim().parse::<f64>() {
+                if pct > 0.0 && pct < 100.0 {
+                    return format_discount_num(pct / 10.0);
+                }
+            }
+        }
+        return Some(trimmed.to_string());
+    }
+    value_to_f64(v).and_then(format_discount_num)
+}
+
+fn format_discount_num(num: f64) -> Option<String> {
+    if !num.is_finite() || num <= 0.0 {
+        return None;
+    }
+    let zhe = if num < 1.0 {
+        num * 10.0
+    } else if num < 10.0 {
+        num
+    } else if num < 100.0 {
+        num / 10.0
+    } else {
+        return None;
+    };
+    if (zhe - 10.0).abs() < 1e-6 || zhe <= 0.0 || zhe >= 10.0 {
+        return None;
+    }
+    Some(format!("{}折", format_compact_number(zhe)))
+}
+
+fn extract_discount_label(entry: &serde_json::Value) -> Option<String> {
+    for key in ["discount_label", "discount_text", "promo_label"] {
+        if let Some(s) = json_non_empty_str(entry, key) {
+            return Some(s.to_string());
+        }
+    }
+    for container in [
+        Some(entry),
+        entry.get("pricing"),
+        entry.get("billing"),
+        entry.get("price"),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for key in ["discount", "discount_rate"] {
+            if let Some(val) = container.get(key) {
+                if let Some(label) = format_discount_value(val) {
+                    return Some(label);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn detect_currency_symbol(entry: &serde_json::Value, pricing_obj: Option<&serde_json::Value>) -> &'static str {
+    for container in [pricing_obj, Some(entry)].into_iter().flatten() {
+        if let Some(cur) = json_non_empty_str(container, "currency") {
+            let up = cur.to_ascii_uppercase();
+            if up == "CNY" || up == "RMB" || cur.contains('¥') || cur.contains('￥') {
+                return "¥";
+            }
+            if up == "EUR" || cur.contains('€') {
+                return "€";
+            }
+            if up == "USD" || cur.contains('$') {
+                return "$";
+            }
+        }
+    }
+    "$"
+}
+
+fn normalize_price_to_per_million(val: f64, key: &str, unit_hint: Option<&str>) -> Option<f64> {
+    if !val.is_finite() || val < 0.0 {
+        return None;
+    }
+    if val == 0.0 {
+        return Some(0.0);
+    }
+    let key_low = key.to_ascii_lowercase();
+    if key_low.contains("per_million") || key_low.contains("per_1m") || key_low.contains("_1m") {
+        return Some(val);
+    }
+    if key_low.contains("per_1k") || key_low.contains("_1k") || key_low.contains("per_thousand") {
+        return Some(val * 1000.0);
+    }
+    if key_low.contains("per_token") {
+        return Some(val * 1_000_000.0);
+    }
+    if let Some(u) = unit_hint.map(|s| s.to_ascii_lowercase()) {
+        if u.contains("1m") || u.contains("million") {
+            return Some(val);
+        }
+        if u.contains("1k") || u.contains("thousand") {
+            return Some(val * 1000.0);
+        }
+        if u.contains("token") {
+            return Some(val * 1_000_000.0);
+        }
+    }
+    // OpenRouter / LiteLLM report USD per single token (e.g. 0.000003 = $3 / 1M).
+    // Even $1000 / 1M is 0.001 per token, whereas per-1M prices are >= 0.01.
+    if val < 0.005 {
+        Some(val * 1_000_000.0)
+    } else {
+        Some(val)
+    }
+}
+
+fn find_price_per_million(
+    container: &serde_json::Value,
+    keys: &[&str],
+    unit_hint: Option<&str>,
+) -> Option<f64> {
+    for key in keys {
+        if let Some(raw) = json_f64(container, key) {
+            if let Some(norm) = normalize_price_to_per_million(raw, key, unit_hint) {
+                return Some(norm);
+            }
+        }
+    }
+    None
+}
+
+fn extract_billing(entry: &serde_json::Value) -> (Option<String>, Option<String>) {
+    // 1. Explicit pre-formatted billing label from upstream.
+    for key in ["billing_label", "price_label", "cost_label", "rate_label"] {
+        if let Some(label) = json_non_empty_str(entry, key) {
+            let detail = json_non_empty_str(entry, "billing_detail")
+                .or_else(|| json_non_empty_str(entry, "price_detail"))
+                .map(str::to_string);
+            return (Some(label.to_string()), detail);
+        }
+    }
+
+    // 2. OneAPI / NewAPI pay-per-call (`quota_type == 1` + `model_price`).
+    if json_u64(entry, "quota_type") == Some(1) {
+        if let Some(price) = json_f64(entry, "model_price").filter(|p| *p >= 0.0) {
+            if price == 0.0 {
+                return (Some("免费".to_string()), Some("按次计费 · 免费".to_string()));
+            }
+            let sym = detect_currency_symbol(entry, None);
+            let label = format!("{sym}{}/次", format_compact_number(price));
+            return (Some(label.clone()), Some(format!("按次计费 {label}")));
+        }
+    }
+
+    // 3. Multiplier / ratio fields (OneAPI, NewAPI, enterprise gateways).
+    let containers = [
+        Some(entry),
+        entry.get("billing"),
+        entry.get("pricing"),
+        entry.get("price"),
+        entry.get("cost"),
+    ];
+    for container in containers.into_iter().flatten() {
+        for key in [
+            "multiplier",
+            "billing_multiplier",
+            "credit_multiplier",
+            "cost_multiplier",
+            "model_ratio",
+            "price_ratio",
+            "ratio",
+            "rate",
+        ] {
+            let Some(val) = container.get(key) else {
+                continue;
+            };
+            if let Some(s) = val.as_str() {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(num) = trimmed.trim_end_matches(['x', 'X', '倍']).trim().parse::<f64>() {
+                    if num.is_finite() && num >= 0.0 {
+                        return format_multiplier_billing(num, container, entry);
+                    }
+                }
+                return (Some(trimmed.to_string()), Some(format!("计费倍率 {trimmed}")));
+            }
+            if let Some(num) = value_to_f64(val).filter(|n| *n >= 0.0) {
+                return format_multiplier_billing(num, container, entry);
+            }
+        }
+    }
+
+    // 4. Token pricing objects (OpenRouter, LiteLLM, SiliconFlow, etc.).
+    let pricing_obj = entry
+        .get("pricing")
+        .or_else(|| entry.get("price"))
+        .or_else(|| entry.get("billing"))
+        .or_else(|| entry.get("cost"))
+        .filter(|v| v.is_object());
+    let price_source = pricing_obj.unwrap_or(entry);
+    let unit_hint = json_non_empty_str(price_source, "unit")
+        .or_else(|| json_non_empty_str(entry, "price_unit"));
+    let input_price = find_price_per_million(
+        price_source,
+        &[
+            "prompt",
+            "input",
+            "input_price",
+            "prompt_price",
+            "input_per_million",
+            "prompt_per_million",
+            "input_per_1m",
+            "input_per_1k",
+            "input_cost_per_token",
+        ],
+        unit_hint,
+    );
+    let output_price = find_price_per_million(
+        price_source,
+        &[
+            "completion",
+            "output",
+            "output_price",
+            "completion_price",
+            "output_per_million",
+            "completion_per_million",
+            "output_per_1m",
+            "output_per_1k",
+            "output_cost_per_token",
+        ],
+        unit_hint,
+    );
+    let cache_read_price = find_price_per_million(
+        price_source,
+        &[
+            "input_cache_read",
+            "cache_read",
+            "cached_input",
+            "cache_read_per_million",
+        ],
+        unit_hint,
+    );
+
+    if input_price.is_some() || output_price.is_some() {
+        let sym = detect_currency_symbol(entry, pricing_obj);
+        let in_zero = input_price.is_none_or(|v| v == 0.0);
+        let out_zero = output_price.is_none_or(|v| v == 0.0);
+        if in_zero && out_zero {
+            return (Some("免费".to_string()), Some("上游标注免费".to_string()));
+        }
+        let label = match (input_price, output_price) {
+            (Some(i), Some(o)) => {
+                format!(
+                    "{sym}{} / {sym}{}",
+                    format_compact_number(i),
+                    format_compact_number(o)
+                )
+            }
+            (Some(i), None) => format!("{sym}{}/1M", format_compact_number(i)),
+            (None, Some(o)) => format!("{sym}{}/1M", format_compact_number(o)),
+            (None, None) => unreachable!(),
+        };
+        let mut parts = Vec::new();
+        if let Some(i) = input_price {
+            parts.push(format!("输入 {sym}{}/1M", format_compact_number(i)));
+        }
+        if let Some(o) = output_price {
+            parts.push(format!("输出 {sym}{}/1M", format_compact_number(o)));
+        }
+        if let Some(c) = cache_read_price.filter(|v| *v > 0.0) {
+            parts.push(format!("缓存读取 {sym}{}/1M", format_compact_number(c)));
+        }
+        return (Some(label), Some(parts.join(" · ")));
+    }
+
+    (None, None)
+}
+
+fn format_multiplier_billing(
+    multiplier: f64,
+    container: &serde_json::Value,
+    entry: &serde_json::Value,
+) -> (Option<String>, Option<String>) {
+    if multiplier == 0.0 {
+        return (Some("免费".to_string()), Some("计费倍率 0x（免费）".to_string()));
+    }
+    let label = format!("{}x", format_compact_number(multiplier));
+    let completion_ratio = json_f64(container, "completion_ratio")
+        .or_else(|| json_f64(entry, "completion_ratio"))
+        .filter(|r| *r > 0.0);
+    let detail = match completion_ratio {
+        Some(cr) => format!("计费倍率 {label} · 补全倍率 {}x", format_compact_number(cr)),
+        None => format!("计费倍率 {label}"),
+    };
+    (Some(label), Some(detail))
+}
+
+fn extract_model_metadata(
+    entry: &serde_json::Value,
+    raw_id: &str,
+    normalized_id: &str,
+    context_length: Option<u64>,
+) -> ModelMetadata {
+    let display_name = ["display_name", "label", "title", "name"]
+        .iter()
+        .find_map(|key| json_non_empty_str(entry, key))
+        .filter(|name| *name != raw_id && *name != normalized_id)
+        .map(str::to_string);
+
+    let vendor = [
+        "vendor",
+        "provider",
+        "manufacturer",
+        "brand",
+        "owned_by",
+        "company",
+        "organization",
+        "author",
+    ]
+    .iter()
+    .find_map(|key| json_non_empty_str(entry, key))
+    .filter(|v| {
+        !matches!(
+            v.to_ascii_lowercase().as_str(),
+            "system"
+                | "organization-owner"
+                | "default"
+                | "unknown"
+                | "custom"
+                | "user"
+                | "proxy"
+                | "gateway"
+                | "model"
+                | "llm"
+                | "api"
+                | "one-api"
+                | "new-api"
+        )
+    })
+    .map(str::to_string);
+
+    let group = ["group", "category", "model_type", "tier"]
+        .iter()
+        .find_map(|key| json_non_empty_str(entry, key))
+        .map(str::to_string);
+
+    let max_output_tokens = extract_max_output_tokens(entry);
+    let supports_vision = extract_supports_vision(entry);
+    let supports_reasoning = extract_supports_reasoning(entry);
+    let (billing_label, billing_detail) = extract_billing(entry);
+    let discount_label = extract_discount_label(entry);
+    let description = json_non_empty_str(entry, "description").map(|d| {
+        let mut s: String = d.chars().take(180).collect();
+        if d.chars().count() > 180 {
+            s.push('…');
+        }
+        s
+    });
+
+    let mut tags: Vec<String> = Vec::new();
+    for key in ["tags", "badges"] {
+        if let Some(arr) = entry.get(key).and_then(serde_json::Value::as_array) {
+            for item in arr {
+                if let Some(t) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    if tags.len() < 6 && !tags.iter().any(|existing| existing == t) {
+                        tags.push(t.to_string());
+                    }
+                }
+            }
+        }
+    }
+    if (entry.get("is_private").and_then(serde_json::Value::as_bool) == Some(true)
+        || entry.get("private").and_then(serde_json::Value::as_bool) == Some(true))
+        && !tags.iter().any(|t| t == "私有")
+    {
+        tags.push("私有".to_string());
+    }
+    if entry.get("is_official").and_then(serde_json::Value::as_bool) == Some(true)
+        && !tags.iter().any(|t| t == "官方")
+    {
+        tags.push("官方".to_string());
+    }
+
+    ModelMetadata {
+        display_name,
+        vendor,
+        group,
+        context_length,
+        max_output_tokens,
+        supports_vision,
+        supports_reasoning,
+        billing_label,
+        billing_detail,
+        discount_label,
+        description,
+        tags,
+    }
 }
 
 /// Shared request for both `test_connection` and `fetch_models` so the
@@ -951,16 +1705,30 @@ pub fn add_provider(input: ProviderInput) -> anyhow::Result<ProviderProfile> {
 fn add_provider_in(dir: &Path, input: ProviderInput) -> anyhow::Result<ProviderProfile> {
     let proxy_url = normalize_proxy_url(&input.proxy_url)?;
     let mut file = load_file_in(dir)?;
+    let haiku_model = normalize_model(input.haiku_model);
+    let sonnet_model = normalize_model(input.sonnet_model);
+    let opus_model = normalize_model(input.opus_model);
+    let models = normalize_models(input.models);
+    let model_meta = normalize_model_meta(
+        input.model_meta,
+        &input.model,
+        &haiku_model,
+        &sonnet_model,
+        &opus_model,
+        &models,
+    );
     let profile = ProviderProfile {
         id: uuid::Uuid::new_v4().simple().to_string(),
         name: input.name,
         base_url: input.base_url,
         api_key: input.api_key,
         model: input.model,
-        haiku_model: normalize_model(input.haiku_model),
-        sonnet_model: normalize_model(input.sonnet_model),
-        opus_model: normalize_model(input.opus_model),
-        models: normalize_models(input.models),
+        haiku_model,
+        sonnet_model,
+        opus_model,
+        models,
+        model_meta,
+        auto_sync_models: input.auto_sync_models.unwrap_or(true),
         category: input.category,
         website_url: input.website_url,
         notes: input.notes,
@@ -988,14 +1756,30 @@ fn update_provider_in(
         .iter_mut()
         .find(|p| p.id == id)
         .ok_or_else(|| anyhow::anyhow!("provider not found: {id}"))?;
+    let haiku_model = normalize_model(input.haiku_model);
+    let sonnet_model = normalize_model(input.sonnet_model);
+    let opus_model = normalize_model(input.opus_model);
+    let models = normalize_models(input.models);
+    let model_meta = normalize_model_meta(
+        input.model_meta,
+        &input.model,
+        &haiku_model,
+        &sonnet_model,
+        &opus_model,
+        &models,
+    );
     entry.name = input.name;
     entry.base_url = input.base_url;
     entry.api_key = input.api_key;
     entry.model = input.model;
-    entry.haiku_model = normalize_model(input.haiku_model);
-    entry.sonnet_model = normalize_model(input.sonnet_model);
-    entry.opus_model = normalize_model(input.opus_model);
-    entry.models = normalize_models(input.models);
+    entry.haiku_model = haiku_model;
+    entry.sonnet_model = sonnet_model;
+    entry.opus_model = opus_model;
+    entry.models = models;
+    entry.model_meta = model_meta;
+    if let Some(auto_sync) = input.auto_sync_models {
+        entry.auto_sync_models = auto_sync;
+    }
     entry.category = input.category;
     entry.website_url = input.website_url;
     entry.notes = input.notes;
@@ -1004,6 +1788,132 @@ fn update_provider_in(
     let updated = entry.clone();
     save_file_in(dir, &file)?;
     Ok(updated)
+}
+
+/// Summary of syncing one saved provider against its live upstream `/models`
+/// catalog.
+#[derive(Debug, Clone, Serialize)]
+pub struct SyncProviderModelsResult {
+    pub provider_id: String,
+    pub changed: bool,
+    pub total: usize,
+    pub added: usize,
+    pub removed: usize,
+    pub provider: ProviderProfile,
+}
+
+fn merge_synced_catalog(
+    entry: &mut ProviderProfile,
+    fetched: Vec<FetchedModel>,
+) -> (bool, usize, usize) {
+    let strip = crate::desktop_apps::claude_desktop_models::strip_one_m;
+    let mut fetched_by_bare: std::collections::HashMap<String, &FetchedModel> =
+        std::collections::HashMap::new();
+    for item in &fetched {
+        let (bare, _) = strip(&item.id);
+        if !bare.is_empty() {
+            fetched_by_bare.entry(bare.to_string()).or_insert(item);
+        }
+    }
+
+    let (next_models, added, removed) = if entry.auto_sync_models {
+        let mut old_bares: HashSet<String> = HashSet::new();
+        let mut kept_bares: HashSet<String> = HashSet::new();
+        let mut merged: Vec<String> = Vec::new();
+
+        for existing in &entry.models {
+            let (bare, _) = strip(existing);
+            if bare.is_empty() {
+                continue;
+            }
+            old_bares.insert(bare.to_string());
+            if let Some(fresh) = fetched_by_bare.get(bare) {
+                if kept_bares.insert(bare.to_string()) {
+                    merged.push(fresh.id.clone());
+                }
+            }
+        }
+        for item in &fetched {
+            let (bare, _) = strip(&item.id);
+            if !bare.is_empty() && kept_bares.insert(bare.to_string()) {
+                merged.push(item.id.clone());
+            }
+        }
+        let normalized = normalize_models(merged);
+        let next_bares: HashSet<String> = normalized
+            .iter()
+            .map(|m| strip(m).0.to_string())
+            .filter(|b| !b.is_empty())
+            .collect();
+        let added = next_bares.difference(&old_bares).count();
+        let removed = old_bares.difference(&next_bares).count();
+        (normalized, added, removed)
+    } else {
+        (entry.models.clone(), 0, 0)
+    };
+
+    let mut merged_meta = entry.model_meta.clone();
+    for item in &fetched {
+        if !item.meta.is_empty() {
+            merged_meta.insert(item.id.clone(), item.meta.clone());
+        }
+    }
+    let next_meta = normalize_model_meta(
+        merged_meta,
+        &entry.model,
+        &entry.haiku_model,
+        &entry.sonnet_model,
+        &entry.opus_model,
+        &next_models,
+    );
+
+    let changed = next_models != entry.models || next_meta != entry.model_meta;
+    entry.models = next_models;
+    entry.model_meta = next_meta;
+    (changed, added, removed)
+}
+
+/// Applies freshly fetched `/models` results for one or more providers in a
+/// single atomic `providers.json` read-modify-write.
+pub fn apply_synced_catalogs(
+    updates: Vec<(String, Vec<FetchedModel>)>,
+) -> anyhow::Result<Vec<SyncProviderModelsResult>> {
+    apply_synced_catalogs_in(&crate::home_dir()?, updates)
+}
+
+fn apply_synced_catalogs_in(
+    dir: &Path,
+    updates: Vec<(String, Vec<FetchedModel>)>,
+) -> anyhow::Result<Vec<SyncProviderModelsResult>> {
+    if updates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut file = load_file_in(dir)?;
+    let mut results = Vec::new();
+    let mut any_changed = false;
+
+    for (provider_id, fetched) in updates {
+        let Some(entry) = file.providers.iter_mut().find(|p| p.id == provider_id) else {
+            continue;
+        };
+        let (changed, added, removed) = merge_synced_catalog(entry, fetched);
+        if changed {
+            any_changed = true;
+        }
+        results.push(SyncProviderModelsResult {
+            provider_id,
+            changed,
+            total: entry.available_models().len(),
+            added,
+            removed,
+            provider: entry.clone(),
+        });
+    }
+
+    if any_changed {
+        save_file_in(dir, &file)?;
+    }
+    Ok(results)
 }
 
 /// Removes a provider. Refuses if it is the active provider for any tool —
@@ -1564,5 +2474,247 @@ mod tests {
         let switched = set_active_in(&dir.0, "claude-code", &p2.id).unwrap();
         assert_eq!(switched.model, "deepseek-chat");
         assert_eq!(switched.haiku_model.as_deref(), Some("deepseek-chat"));
+    }
+
+    #[test]
+    fn catalog_parser_extracts_openrouter_pricing_and_capabilities() {
+        let payload = json!({
+            "data": [
+                {
+                    "id": "anthropic/claude-sonnet-4",
+                    "name": "Anthropic: Claude Sonnet 4",
+                    "owned_by": "anthropic",
+                    "context_length": 200000,
+                    "architecture": {
+                        "modality": "text+image->text",
+                        "input_modalities": ["text", "image"]
+                    },
+                    "top_provider": { "max_completion_tokens": 64000 },
+                    "pricing": {
+                        "prompt": "0.000003",
+                        "completion": "0.000015",
+                        "input_cache_read": "0.0000003"
+                    }
+                },
+                {
+                    "id": "openrouter/auto",
+                    "pricing": { "prompt": "-1", "completion": "-1" }
+                },
+                {
+                    "id": "google/gemini-2.5-flash:free",
+                    "pricing": { "prompt": "0", "completion": "0" }
+                }
+            ]
+        });
+        let items = parse_models_catalog_value(&payload).unwrap();
+        assert_eq!(items.len(), 3);
+
+        let claude = &items[0];
+        assert_eq!(claude.id, "anthropic/claude-sonnet-4");
+        assert_eq!(claude.meta.vendor.as_deref(), Some("anthropic"));
+        assert_eq!(claude.meta.context_length, Some(200_000));
+        assert_eq!(claude.meta.max_output_tokens, Some(64_000));
+        assert!(claude.meta.supports_vision);
+        assert_eq!(claude.meta.billing_label.as_deref(), Some("$3 / $15"));
+        assert!(claude
+            .meta
+            .billing_detail
+            .as_deref()
+            .unwrap()
+            .contains("缓存读取 $0.3/1M"));
+
+        // Negative dynamic sentinel yields no billing label.
+        assert_eq!(items[1].meta.billing_label, None);
+        // Zero pricing renders as 免费.
+        assert_eq!(items[2].meta.billing_label.as_deref(), Some("免费"));
+    }
+
+    #[test]
+    fn catalog_parser_extracts_multiplier_discount_and_omits_missing_billing() {
+        let payload = json!({
+            "data": [
+                {
+                    "id": "gpt-6.3-astra",
+                    "owned_by": "openai",
+                    "multiplier": 24.9,
+                    "discount": 0.75,
+                    "supports_vision": true
+                },
+                {
+                    "id": "deepseek-flash",
+                    "owned_by": "system",
+                    "model_ratio": 0.9,
+                    "completion_ratio": 2.0,
+                    "is_private": true
+                },
+                {
+                    "id": "glm-5.4",
+                    "owned_by": "zhipu"
+                }
+            ]
+        });
+        let items = parse_models_catalog_value(&payload).unwrap();
+        assert_eq!(items.len(), 3);
+
+        assert_eq!(items[0].meta.billing_label.as_deref(), Some("24.9x"));
+        assert_eq!(items[0].meta.discount_label.as_deref(), Some("7.5折"));
+        assert!(items[0].meta.supports_vision);
+
+        // Generic owned_by ("system") is ignored so UI can infer DeepSeek from id.
+        assert_eq!(items[1].meta.vendor, None);
+        assert_eq!(items[1].meta.billing_label.as_deref(), Some("0.9x"));
+        assert_eq!(
+            items[1].meta.billing_detail.as_deref(),
+            Some("计费倍率 0.9x · 补全倍率 2x")
+        );
+        assert!(items[1].meta.tags.iter().any(|t| t == "私有"));
+
+        // No upstream pricing -> strictly None.
+        assert_eq!(items[2].meta.vendor.as_deref(), Some("zhipu"));
+        assert_eq!(items[2].meta.billing_label, None);
+        assert_eq!(items[2].meta.billing_detail, None);
+    }
+
+    #[test]
+    fn model_meta_prunes_unselected_models_and_persists_selected() {
+        let dir = TempDir::new();
+        let mut input = prov("Relay", "https://a", "k", "gpt-5.3-codex");
+        input.models = vec!["gpt-5.3-codex".into(), "claude-sonnet-4-5".into()];
+        input.haiku_model = Some("glm-4.5-air".into());
+        input.model_meta.insert(
+            "gpt-5.3-codex".into(),
+            ModelMetadata {
+                vendor: Some("openai".into()),
+                billing_label: Some("4.5x".into()),
+                ..Default::default()
+            },
+        );
+        input.model_meta.insert(
+            "glm-4.5-air".into(),
+            ModelMetadata {
+                vendor: Some("zhipu".into()),
+                billing_label: Some("0.2x".into()),
+                ..Default::default()
+            },
+        );
+        input.model_meta.insert(
+            "unused-model".into(),
+            ModelMetadata {
+                billing_label: Some("99x".into()),
+                ..Default::default()
+            },
+        );
+
+        let saved = add_provider_in(&dir.0, input).unwrap();
+        assert!(saved.model_meta.contains_key("gpt-5.3-codex"));
+        assert!(saved.model_meta.contains_key("glm-4.5-air"));
+        assert!(!saved.model_meta.contains_key("unused-model"));
+
+        let reloaded = load_file_in(&dir.0).unwrap();
+        assert_eq!(
+            reloaded.providers[0]
+                .model_meta
+                .get("gpt-5.3-codex")
+                .and_then(|m| m.billing_label.as_deref()),
+            Some("4.5x")
+        );
+    }
+
+    #[test]
+    fn catalog_parser_extracts_anthropic_nested_capabilities_and_max_tokens() {
+        let payload = json!({
+            "data": [
+                {
+                    "id": "gemini-4-hydrogen",
+                    "type": "model",
+                    "display_name": "gemini-4-hydrogen",
+                    "max_input_tokens": 1_000_000,
+                    "max_tokens": 65536,
+                    "capabilities": {
+                        "image_input": { "supported": true },
+                        "thinking": { "supported": true, "types": { "enabled": { "supported": true } } }
+                    }
+                }
+            ]
+        });
+        let items = parse_models_catalog_value(&payload).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "gemini-4-hydrogen[1m]");
+        assert_eq!(items[0].meta.context_length, Some(1_000_000));
+        assert_eq!(items[0].meta.max_output_tokens, Some(65_536));
+        assert!(items[0].meta.supports_vision);
+        assert!(items[0].meta.supports_reasoning);
+        assert_eq!(items[0].meta.billing_label, None);
+    }
+
+    #[test]
+    fn synced_catalog_preserves_order_adds_new_and_respects_auto_sync_flag() {
+        let dir = TempDir::new();
+        let mut p1_in = prov("CodeMaker", "http://127.0.0.1:15721/v1", "k", "gemini-4-argon[1m]");
+        p1_in.models = vec![
+            "gemini-4-argon[1m]".into(),
+            "gemini-3.1-pro".into(),
+            "gemini-3.8-flash[1m]".into(),
+        ];
+        let p1 = add_provider_in(&dir.0, p1_in).unwrap();
+
+        let mut p2_in = prov("Manual", "https://example.com/v1", "k", "gemini-4-argon[1m]");
+        p2_in.models = vec!["gemini-4-argon[1m]".into()];
+        p2_in.auto_sync_models = Some(false);
+        let p2 = add_provider_in(&dir.0, p2_in).unwrap();
+
+        let fetched = vec![
+            FetchedModel {
+                id: "gemini-3.8-flash[1m]".into(),
+                meta: ModelMetadata {
+                    supports_vision: true,
+                    ..Default::default()
+                },
+            },
+            FetchedModel {
+                id: "gemini-4-argon[1m]".into(),
+                meta: ModelMetadata {
+                    supports_vision: true,
+                    supports_reasoning: true,
+                    ..Default::default()
+                },
+            },
+            FetchedModel {
+                id: "gemini-4-hydrogen[1m]".into(),
+                meta: ModelMetadata {
+                    supports_reasoning: true,
+                    ..Default::default()
+                },
+            },
+        ];
+
+        let results = apply_synced_catalogs_in(
+            &dir.0,
+            vec![(p1.id.clone(), fetched.clone()), (p2.id.clone(), fetched)],
+        )
+        .unwrap();
+
+        let r1 = results.iter().find(|r| r.provider_id == p1.id).unwrap();
+        assert!(r1.changed);
+        assert_eq!(r1.added, 1);
+        assert_eq!(r1.removed, 1);
+        // Existing kept models stay in original order, retired removed, new appended:
+        assert_eq!(
+            r1.provider.models,
+            vec![
+                "gemini-4-argon[1m]",
+                "gemini-3.8-flash[1m]",
+                "gemini-4-hydrogen[1m]"
+            ]
+        );
+        assert!(r1.provider.model_meta["gemini-4-hydrogen[1m]"].supports_reasoning);
+
+        let r2 = results.iter().find(|r| r.provider_id == p2.id).unwrap();
+        assert!(r2.changed); // meta updated
+        assert_eq!(r2.added, 0);
+        assert_eq!(r2.removed, 0);
+        // Hand-picked model list is untouched when auto_sync_models is false:
+        assert_eq!(r2.provider.models, vec!["gemini-4-argon[1m]"]);
+        assert!(r2.provider.model_meta["gemini-4-argon[1m]"].supports_vision);
     }
 }

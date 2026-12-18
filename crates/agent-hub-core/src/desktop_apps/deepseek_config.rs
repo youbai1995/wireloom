@@ -571,6 +571,8 @@ mod tests {
             sonnet_model: None,
             opus_model: None,
             models: vec!["glm-5.3[1m]".into(), "deepseek-v4-pro".into()],
+            model_meta: Default::default(),
+            auto_sync_models: true,
             category: String::new(),
             website_url: String::new(),
             notes: String::new(),

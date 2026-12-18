@@ -1139,25 +1139,536 @@
         flex-wrap: wrap;
       }
       .model-picker {
-        max-height: 190px;
+        max-height: 280px;
         overflow-y: auto;
         background: var(--well);
         border: 1px solid var(--rule);
         border-radius: var(--r-ctl);
-        padding: 6px 10px;
+        padding: 6px;
         margin-top: 6px;
-        font: 12.5px/1.5 var(--mono);
+        font-size: 12.5px;
       }
-      .model-picker label {
+      .mp-cat-group {
+        margin-bottom: 6px;
+      }
+      .mp-cat-group:last-child { margin-bottom: 0; }
+      .mp-cat-head {
         display: flex;
-        gap: 8px;
         align-items: center;
-        padding: 3px 0;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 4px 6px;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--ink-2);
+        border-bottom: 1px solid var(--rule);
+        margin-bottom: 3px;
+        position: sticky;
+        top: -6px;
+        background: var(--well);
+        z-index: 1;
+      }
+      .mp-cat-head-left {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
+      .mp-cat-toggle {
+        font-size: 11px;
+        padding: 1px 6px;
+        border: 1px solid var(--rule);
+        border-radius: 5px;
+        background: var(--panel);
+        color: var(--ink-2);
+      }
+      .mp-cat-toggle:hover {
+        color: var(--ink);
+        border-color: var(--ink-2);
+      }
+      .model-picker label.mp-cat-row {
+        display: flex;
+        gap: 7px;
+        align-items: center;
+        padding: 5px 6px;
+        border-radius: 6px;
         cursor: pointer;
         color: var(--ink);
         margin: 0;
       }
-      .model-picker label span { overflow-wrap: anywhere; }
+      .model-picker label.mp-cat-row:hover {
+        background: var(--panel);
+      }
+      .mp-cat-row input[type="checkbox"] {
+        flex: none;
+        margin: 0;
+      }
+
+      /* ============ Rich Model Picker & Vendor Badges ============ */
+      .v-icon {
+        width: 16px;
+        height: 16px;
+        flex: none;
+        display: inline-block;
+        vertical-align: middle;
+        border-radius: 4px;
+      }
+      .mp-trigger {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        border: 0;
+        background: none;
+        padding: 0 2px;
+        font: inherit;
+        font-weight: 600;
+        color: var(--ink);
+        cursor: pointer;
+        max-width: 260px;
+        min-width: 0;
+      }
+      .mp-trigger:disabled { opacity: 0.5; cursor: default; }
+      .mp-trigger-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .mp-trigger-bill {
+        font: 500 11px/1.2 var(--mono);
+        color: var(--ink-2);
+        background: var(--well);
+        padding: 1px 5px;
+        border-radius: 4px;
+        flex: none;
+        font-variant-numeric: tabular-nums;
+      }
+      .mp-trigger .i-chev {
+        width: 13px;
+        height: 13px;
+        color: var(--ink-2);
+        flex: none;
+      }
+      .mp-combo {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        background: var(--well);
+        border: 1px solid var(--rule);
+        border-radius: var(--r-ctl);
+        padding: 0 6px 0 9px;
+        transition: border-color 0.12s;
+      }
+      .mp-combo:focus-within {
+        border-color: var(--cable);
+        background: var(--panel);
+      }
+      .mp-combo input.mp-combo-input {
+        flex: 1;
+        min-width: 0;
+        border: 0;
+        background: transparent;
+        padding: 7px 2px;
+        font: 13px/1.4 var(--mono);
+        color: var(--ink);
+        outline: none;
+      }
+      .mp-combo input.mp-combo-input:focus-visible { outline: none; }
+      .mp-combo-bill {
+        font: 500 11px/1.2 var(--mono);
+        color: var(--ink-2);
+        background: var(--panel);
+        border: 1px solid var(--rule);
+        padding: 1px 6px;
+        border-radius: 4px;
+        flex: none;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
+      .mp-combo-bill:empty { display: none; }
+      .mp-combo-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 24px;
+        border: 0;
+        border-radius: 5px;
+        background: transparent;
+        color: var(--ink-2);
+        padding: 0;
+        flex: none;
+      }
+      .mp-combo-btn:hover { background: var(--rule); color: var(--ink); }
+      .mp-combo-clear[hidden] { display: none; }
+
+      .tier-map-details {
+        border: 1px solid var(--rule);
+        border-radius: var(--r-ctl);
+        background: var(--well);
+        padding: 8px 12px;
+      }
+      .tier-map-details > summary {
+        list-style: none;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--ink);
+        user-select: none;
+      }
+      .tier-map-details > summary::-webkit-details-marker { display: none; }
+      .tier-map-summary-left {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .tier-map-details[open] > summary .tier-chev {
+        transform: rotate(180deg);
+      }
+      .tier-chev {
+        width: 14px;
+        height: 14px;
+        color: var(--ink-2);
+        transition: transform 0.15s;
+      }
+      .tier-map-badge {
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--ink-2);
+        background: var(--panel);
+        border: 1px solid var(--rule);
+        border-radius: var(--r-pill);
+        padding: 1px 8px;
+      }
+      .tier-map-badge.configured {
+        color: var(--cable);
+        background: var(--cable-wash);
+        border-color: var(--cable);
+      }
+      .tier-map-body {
+        margin-top: 10px;
+        padding-top: 10px;
+        border-top: 1px dashed var(--rule);
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+      }
+      .tier-map-hint {
+        font-size: 12px;
+        color: var(--ink-2);
+        margin: 0;
+      }
+      .tier-row {
+        display: grid;
+        grid-template-columns: 112px minmax(0, 1fr);
+        align-items: center;
+        gap: 10px;
+      }
+      .tier-row-label {
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+      }
+      .tier-row-label b {
+        font-size: 12.5px;
+        color: var(--ink);
+      }
+      .tier-row-label span {
+        font-size: 11px;
+        color: var(--ink-2);
+      }
+
+      /* Floating model picker popover */
+      .mp-popover {
+        position: fixed;
+        z-index: 9999;
+        width: 348px;
+        max-width: calc(100vw - 24px);
+        background: var(--panel);
+        border: 1px solid var(--rule);
+        border-radius: 12px;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22), 0 2px 6px rgba(0, 0, 0, 0.08);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        color: var(--ink);
+      }
+      .mp-pop-head {
+        padding: 10px 12px 8px;
+        border-bottom: 1px solid var(--rule);
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+      .mp-pop-title-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--ink-2);
+      }
+      .mp-pop-title-right {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .mp-pop-sync-note {
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--cable);
+      }
+      .mp-pop-sync-note.err { color: var(--fault); }
+      .mp-pop-refresh-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 22px;
+        height: 22px;
+        border: 1px solid var(--rule);
+        border-radius: 6px;
+        background: var(--well);
+        color: var(--ink-2);
+        padding: 0;
+      }
+      .mp-pop-refresh-btn:hover:not(:disabled) {
+        color: var(--ink);
+        border-color: var(--ink-2);
+      }
+      @keyframes mp-spin { to { transform: rotate(360deg); } }
+      .mp-pop-refresh-btn.spinning svg {
+        animation: mp-spin 0.8s linear infinite;
+      }
+      .mp-pop-search {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        background: var(--well);
+        border: 1px solid var(--rule);
+        border-radius: 8px;
+        padding: 0 6px 0 9px;
+      }
+      .mp-pop-search:focus-within {
+        border-color: var(--cable);
+        background: var(--panel);
+      }
+      .mp-pop-search input {
+        flex: 1;
+        min-width: 0;
+        border: 0;
+        background: transparent;
+        padding: 6px 2px;
+        font-size: 13px;
+        color: var(--ink);
+        outline: none;
+      }
+      .mp-pop-search input:focus-visible { outline: none; }
+      .mp-pop-clear {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 20px;
+        border: 0;
+        border-radius: 50%;
+        background: transparent;
+        color: var(--ink-2);
+        padding: 0;
+      }
+      .mp-pop-clear:hover { background: var(--rule); color: var(--ink); }
+      .mp-pop-list {
+        max-height: 360px;
+        overflow-y: auto;
+        padding: 6px;
+      }
+      .mp-pop-reset {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 7px 9px;
+        margin-bottom: 6px;
+        border: 1px dashed var(--rule);
+        border-radius: 8px;
+        background: var(--well);
+        color: var(--ink-2);
+        font-size: 12.5px;
+        text-align: left;
+      }
+      .mp-pop-reset:hover {
+        border-color: var(--cable);
+        color: var(--ink);
+      }
+      .mp-group {
+        margin-bottom: 6px;
+      }
+      .mp-group:last-child { margin-bottom: 0; }
+      .mp-group-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 6px 8px 4px;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--ink-2);
+      }
+      .mp-group-head-left {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .mp-group-count {
+        font: 500 11px/1.2 var(--mono);
+        color: var(--ink-2);
+        opacity: 0.85;
+      }
+      .mp-item {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 7px 8px;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--ink);
+        text-align: left;
+        font-size: 13px;
+        line-height: 1.35;
+      }
+      .mp-item:hover { background: var(--well); }
+      .mp-item.selected {
+        background: var(--cable-wash);
+        color: var(--cable);
+        font-weight: 600;
+      }
+      .mp-item-main {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+        flex: 1;
+      }
+      .mp-item-text {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 4px;
+        min-width: 0;
+        flex: 1;
+      }
+      .mp-item-name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        max-width: 100%;
+      }
+      .mp-item-right {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        flex: none;
+      }
+      .mp-tag {
+        display: inline-flex;
+        align-items: center;
+        font-size: 10.5px;
+        font-weight: 500;
+        line-height: 1.2;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: var(--well);
+        color: var(--ink-2);
+        border: 1px solid var(--rule);
+        white-space: nowrap;
+      }
+      .mp-tag.discount {
+        background: var(--amber-wash);
+        color: var(--amber);
+        border-color: transparent;
+        font-weight: 600;
+      }
+      .mp-tag.ctx1m {
+        background: var(--cable-wash);
+        color: var(--cable);
+        border-color: transparent;
+        font-family: var(--mono);
+      }
+      .mp-cap-icon {
+        width: 13px;
+        height: 13px;
+        color: var(--ink-2);
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+      }
+      .mp-bill {
+        font: 500 11.5px/1.2 var(--mono);
+        color: var(--ink-2);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      .mp-item.selected .mp-bill {
+        color: var(--cable);
+      }
+      .mp-info-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        color: var(--ink-2);
+        opacity: 0.72;
+        flex: none;
+        cursor: help;
+      }
+      .mp-info-btn:hover {
+        opacity: 1;
+        background: var(--rule);
+        color: var(--ink);
+      }
+      .mp-more-btn {
+        width: 100%;
+        border: 0;
+        background: transparent;
+        color: var(--ink-2);
+        font-size: 12px;
+        padding: 5px 8px;
+        border-radius: 6px;
+        text-align: center;
+      }
+      .mp-more-btn:hover {
+        background: var(--well);
+        color: var(--ink);
+      }
+      .mp-empty {
+        padding: 18px 12px;
+        text-align: center;
+        color: var(--ink-2);
+        font-size: 12.5px;
+      }
+      .mp-tooltip {
+        position: fixed;
+        z-index: 10005;
+        max-width: 280px;
+        background: var(--ink);
+        color: var(--panel);
+        border-radius: 8px;
+        padding: 8px 10px;
+        font-size: 11.5px;
+        line-height: 1.5;
+        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
+        pointer-events: none;
+        white-space: pre-line;
+      }
       #proxy-line {
         font: 12px/1.5 var(--mono);
         color: var(--ink-2);
@@ -1630,6 +2141,91 @@
         <symbol id="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
           <path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>
         </symbol>
+        <symbol id="i-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>
+        </symbol>
+        <symbol id="i-image" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.4"/><path d="M21 15.5l-4.5-4.5-6.5 6.5"/>
+        </symbol>
+        <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/>
+        </symbol>
+        <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M6 6l12 12M18 6l-12 12"/>
+        </symbol>
+        <symbol id="i-brain" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9.5 4.5a3 3 0 0 0-3 3v.5a2.5 2.5 0 0 0-2 2.45c0 .9.48 1.7 1.2 2.13A2.8 2.8 0 0 0 7 17.5h2.5V4.5zM14.5 4.5a3 3 0 0 1 3 3v.5a2.5 2.5 0 0 1 2 2.45c0 .9-.48 1.7-1.2 2.13A2.8 2.8 0 0 1 17 17.5h-2.5V4.5z"/>
+        </symbol>
+        <!-- Vendor icons for grouped model picker -->
+        <symbol id="v-anthropic" viewBox="0 0 24 24">
+          <rect width="24" height="24" rx="6" fill="#D97757"/>
+          <path fill="#FFFFFF" d="M12 4.2l1.2 5.1 4.4-2.8-2.8 4.4 5 1.1-5 1.2 2.8 4.4-4.4-2.8-1.2 5-1.2-5-4.4 2.8 2.8-4.4-5-1.2 5-1.1-2.8-4.4 4.4 2.8z"/>
+        </symbol>
+        <symbol id="v-openai" viewBox="0 0 24 24">
+          <rect width="24" height="24" rx="6" fill="#10A37F"/>
+          <g fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="2.7"/>
+            <path d="M12 4.8a3.2 3.2 0 0 1 3.1 2.4l3.1 1.8a3.2 3.2 0 0 1 0 5.6l-3.1 1.8a3.2 3.2 0 0 1-6.2 0L5.8 14.6a3.2 3.2 0 0 1 0-5.6l3.1-1.8A3.2 3.2 0 0 1 12 4.8z"/>
+          </g>
+        </symbol>
+        <symbol id="v-google" viewBox="0 0 24 24">
+          <rect width="24" height="24" rx="6" fill="#EEF4FF"/>
+          <path fill="#3186FF" d="M19.8 11.5c-3.8-1-6.3-3.5-7.3-7.3a.5.5 0 0 0-1 0c-1 3.8-3.5 6.3-7.3 7.3a.5.5 0 0 0 0 1c3.8 1 6.3 3.5 7.3 7.3a.5.5 0 0 0 1 0c1-3.8 3.5-6.3 7.3-7.3a.5.5 0 0 0 0-1z"/>
+        </symbol>
+        <symbol id="v-deepseek" viewBox="0 0 24 24">
+          <rect width="24" height="24" rx="6" fill="#4D6BFE"/>
+          <path fill="#FFFFFF" d="M6.2 14.3c.6 2.2 2.8 3.7 5.6 3.7 3.7 0 6.5-2.6 6.8-6.4.1-.9-.2-1.8-.8-2.4-.5.9-1.4 1.3-2.5 1.3-1.4 0-2.7-1.1-3.4-2.5-1.4.4-2.4 1.3-2.9 2.4-.8-.3-1.8-.3-2.5.3-.7.6-.8 2.2-.3 3.6zm6.5-1.6a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8z"/>
+        </symbol>
+        <symbol id="v-zhipu" viewBox="0 0 24 24">
+          <rect width="24" height="24" rx="6" fill="#18181B"/>
+          <path fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="M7.2 7.2h9.6L7.2 16.8h9.6"/>
+        </symbol>
+        <symbol id="v-minimax" viewBox="0 0 24 24">
+          <rect width="24" height="24" rx="6" fill="#FFF0F5"/>
+          <path fill="none" stroke="#E64980" stroke-width="2" stroke-linecap="round" d="M5.5 10v4M8.7 7.5v9M12 5.5v13M15.3 7.5v9M18.5 10v4"/>
+        </symbol>
+        <symbol id="v-moonshot" viewBox="0 0 24 24">
+          <rect width="24" height="24" rx="6" fill="#1E293B"/>
+          <path fill="#FFFFFF" d="M15.4 15.8A6.3 6.3 0 0 1 9.6 6a6.4 6.4 0 1 0 8.5 8.5c-.8.8-1.7 1.2-2.7 1.3z"/>
+        </symbol>
+        <symbol id="v-qwen" viewBox="0 0 24 24">
+          <rect width="24" height="24" rx="6" fill="#5B5CE6"/>
+          <circle cx="11.5" cy="11.5" r="5" fill="none" stroke="#FFFFFF" stroke-width="2.2"/>
+          <path d="M14.8 14.8L18 18" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round"/>
+        </symbol>
+        <symbol id="v-doubao" viewBox="0 0 24 24">
+          <rect width="24" height="24" rx="6" fill="#2563EB"/>
+          <path fill="#FFFFFF" d="M7.5 16.5L12 6.8l4.5 9.7h-2.5l-2-4.6-2 4.6z"/>
+        </symbol>
+        <symbol id="v-xai" viewBox="0 0 24 24">
+          <rect width="24" height="24" rx="6" fill="#111827"/>
+          <path stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" d="M7 17L17 7M7.5 7.5l4 4M12.5 12.5l4 4"/>
+        </symbol>
+        <symbol id="v-meta" viewBox="0 0 24 24">
+          <rect width="24" height="24" rx="6" fill="#0866FF"/>
+          <path fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M5.5 14.5c0-3.2 2-5.5 3.6-5.5 1.8 0 3.3 5.5 5.8 5.5 1.7 0 3.6-2.3 3.6-5.5 0-1.6-.9-3-2.3-3-1.9 0-3.4 3.4-5.2 5.8-1.3 1.7-2.4 2.7-3.6 2.7-1.1 0-1.9-.9-1.9-2z"/>
+        </symbol>
+        <symbol id="v-mistral" viewBox="0 0 24 24">
+          <rect width="24" height="24" rx="6" fill="#F97316"/>
+          <path fill="#FFFFFF" d="M6 7h3v3h3V7h3v3h3v7h-3v-4h-3v4h-3v-4H9v4H6z"/>
+        </symbol>
+        <symbol id="v-baidu" viewBox="0 0 24 24">
+          <rect width="24" height="24" rx="6" fill="#2932E1"/>
+          <circle cx="9" cy="9" r="1.7" fill="#FFFFFF"/><circle cx="15" cy="9" r="1.7" fill="#FFFFFF"/>
+          <path fill="#FFFFFF" d="M7.5 15.5c0-2 2-3.5 4.5-3.5s4.5 1.5 4.5 3.5-1.6 2.5-4.5 2.5-4.5-.5-4.5-2.5z"/>
+        </symbol>
+        <symbol id="v-tencent" viewBox="0 0 24 24">
+          <rect width="24" height="24" rx="6" fill="#0052D9"/>
+          <path fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" d="M7 8h10M12 8v9"/>
+        </symbol>
+        <symbol id="v-stepfun" viewBox="0 0 24 24">
+          <rect width="24" height="24" rx="6" fill="#0EA5E9"/>
+          <path fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M6.5 16.5h4v-4h4v-4h3"/>
+        </symbol>
+        <symbol id="v-other" viewBox="0 0 24 24">
+          <rect width="24" height="24" rx="6" fill="#64748B"/>
+          <path fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 5.5l5.5 3.2v6.6L12 18.5l-5.5-3.2V8.7zM12 12l5.5-3.3M12 12v6.5M12 12L6.5 8.7"/>
+        </symbol>
       </defs>
     </svg>
 
@@ -1810,7 +2406,14 @@
             </div>
             <div>
               <label for="model">默认主模型名</label>
-              <input id="model" class="inp" placeholder="glm-4.6" required />
+              <div class="mp-combo" id="model-combo">
+                <span class="mp-combo-icon" id="model-icon"></span>
+                <input id="model" class="mp-combo-input" placeholder="glm-4.6（可直接输入或点击右侧选择）" required autocomplete="off" />
+                <span class="mp-combo-bill" id="model-bill"></span>
+                <button type="button" class="mp-combo-btn" id="model-pick-btn" title="按厂商选择模型" aria-label="按厂商选择默认主模型">
+                  <svg class="i i-sm" aria-hidden="true"><use href="#i-chevron"/></svg>
+                </button>
+              </div>
             </div>
             <div>
               <label for="provider-models-filter">可用模型列表（可选，从接口拉取或手动添加，供 CLI 与桌面端选用）</label>
@@ -1821,16 +2424,83 @@
                 <span id="provider-models-result" style="font-size:12px;"></span>
               </div>
               <div class="row" style="margin-top:6px;">
-                <input id="provider-models-filter" class="inp" placeholder="筛选或手动输入模型名" style="flex:1;" />
+                <input id="provider-models-filter" class="inp" placeholder="筛选厂商/模型名，或手动输入模型名添加" style="flex:1;" />
                 <button type="button" class="btn quiet" id="provider-models-add">添加</button>
               </div>
               <div class="row" style="margin-top:6px;">
                 <button type="button" class="btn quiet" id="provider-models-all">全选</button>
                 <button type="button" class="btn quiet" id="provider-models-none">清空</button>
-                <span id="provider-models-count" class="tool-meta" style="margin:0;"></span>
+                <label class="row" style="gap:5px;margin:0 0 0 6px;font-size:12px;font-weight:400;color:var(--ink-2);cursor:pointer;">
+                  <input type="checkbox" id="auto_sync_models" checked />
+                  <span>自动同步上游模型</span>
+                </label>
+                <span id="provider-models-count" class="tool-meta" style="margin:0 0 0 auto;"></span>
               </div>
               <div id="provider-models-list" class="model-picker" style="display:none;"></div>
             </div>
+            <details class="tier-map-details" id="provider-tier-details">
+              <summary>
+                <span class="tier-map-summary-left">
+                  <svg class="tier-chev" aria-hidden="true"><use href="#i-chevron"/></svg>
+                  <span>模型档位映射（可选 · Claude Haiku / Sonnet / Opus）</span>
+                </span>
+                <span class="tier-map-badge" id="provider-tier-badge">跟随主模型</span>
+              </summary>
+              <div class="tier-map-body">
+                <p class="tier-map-hint">留空则默认跟随上方「默认主模型」；仅在使用 Claude Code / Claude Desktop 时按档位路由。</p>
+                <div class="tier-row">
+                  <div class="tier-row-label">
+                    <b>Haiku 档位</b>
+                    <span>轻量 / 子任务</span>
+                  </div>
+                  <div class="mp-combo" id="haiku_model-combo">
+                    <span class="mp-combo-icon" id="haiku_model-icon"></span>
+                    <input id="haiku_model" class="mp-combo-input" placeholder="留空跟随主模型" autocomplete="off" />
+                    <span class="mp-combo-bill" id="haiku_model-bill"></span>
+                    <button type="button" class="mp-combo-btn mp-combo-clear" id="haiku_model-clear" title="清空（跟随主模型）" hidden>
+                      <svg class="i i-sm" aria-hidden="true"><use href="#i-x"/></svg>
+                    </button>
+                    <button type="button" class="mp-combo-btn" id="haiku_model-pick-btn" title="选择 Haiku 映射模型">
+                      <svg class="i i-sm" aria-hidden="true"><use href="#i-chevron"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <div class="tier-row">
+                  <div class="tier-row-label">
+                    <b>Sonnet 档位</b>
+                    <span>默认主力</span>
+                  </div>
+                  <div class="mp-combo" id="sonnet_model-combo">
+                    <span class="mp-combo-icon" id="sonnet_model-icon"></span>
+                    <input id="sonnet_model" class="mp-combo-input" placeholder="留空跟随主模型" autocomplete="off" />
+                    <span class="mp-combo-bill" id="sonnet_model-bill"></span>
+                    <button type="button" class="mp-combo-btn mp-combo-clear" id="sonnet_model-clear" title="清空（跟随主模型）" hidden>
+                      <svg class="i i-sm" aria-hidden="true"><use href="#i-x"/></svg>
+                    </button>
+                    <button type="button" class="mp-combo-btn" id="sonnet_model-pick-btn" title="选择 Sonnet 映射模型">
+                      <svg class="i i-sm" aria-hidden="true"><use href="#i-chevron"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <div class="tier-row">
+                  <div class="tier-row-label">
+                    <b>Opus 档位</b>
+                    <span>深度推理</span>
+                  </div>
+                  <div class="mp-combo" id="opus_model-combo">
+                    <span class="mp-combo-icon" id="opus_model-icon"></span>
+                    <input id="opus_model" class="mp-combo-input" placeholder="留空跟随主模型" autocomplete="off" />
+                    <span class="mp-combo-bill" id="opus_model-bill"></span>
+                    <button type="button" class="mp-combo-btn mp-combo-clear" id="opus_model-clear" title="清空（跟随主模型）" hidden>
+                      <svg class="i i-sm" aria-hidden="true"><use href="#i-x"/></svg>
+                    </button>
+                    <button type="button" class="mp-combo-btn" id="opus_model-pick-btn" title="选择 Opus 映射模型">
+                      <svg class="i i-sm" aria-hidden="true"><use href="#i-chevron"/></svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </details>
             <div>
               <label for="proxy_url">网络代理（可选，HTTP / SOCKS5，留空走系统默认）</label>
               <input id="proxy_url" class="inp" placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080" />
@@ -2153,6 +2823,7 @@
       }
 
       function applyTab(tab) {
+        if (typeof closeActiveModelPicker === "function") closeActiveModelPicker();
         currentTab = tab || "cli";
         document.querySelectorAll(".tab-btn").forEach((btn) => {
           const active = btn.dataset.tab === currentTab;
@@ -2365,7 +3036,656 @@
         return /(KEY|TOKEN|SECRET|PASSWORD)/i.test(key || "");
       }
 
-      // 路由信号线：工具 → Agent Hub 代理 → 供应商下拉 (+ 模型下拉) + 开关（或：工具 ⇢ 官方登录）
+      // ============ Rich Model Metadata & Vendor-Grouped Picker ============
+      const MODEL_VENDORS = [
+        { id: "anthropic", label: "Anthropic", icon: "v-anthropic", order: 1 },
+        { id: "openai", label: "OpenAI", icon: "v-openai", order: 2 },
+        { id: "google", label: "Google", icon: "v-google", order: 3 },
+        { id: "deepseek", label: "DeepSeek", icon: "v-deepseek", order: 4 },
+        { id: "zhipu", label: "智谱 GLM", icon: "v-zhipu", order: 5 },
+        { id: "minimax", label: "MiniMax", icon: "v-minimax", order: 6 },
+        { id: "moonshot", label: "月之暗面 Kimi", icon: "v-moonshot", order: 7 },
+        { id: "qwen", label: "阿里云 Qwen", icon: "v-qwen", order: 8 },
+        { id: "doubao", label: "字节豆包", icon: "v-doubao", order: 9 },
+        { id: "xai", label: "xAI", icon: "v-xai", order: 10 },
+        { id: "meta", label: "Meta", icon: "v-meta", order: 11 },
+        { id: "mistral", label: "Mistral", icon: "v-mistral", order: 12 },
+        { id: "baidu", label: "百度文心", icon: "v-baidu", order: 13 },
+        { id: "tencent", label: "腾讯混元", icon: "v-tencent", order: 14 },
+        { id: "stepfun", label: "阶跃星辰", icon: "v-stepfun", order: 15 },
+        { id: "other", label: "其他模型", icon: "v-other", order: 99 },
+      ];
+      const MODEL_VENDOR_BY_ID = Object.fromEntries(MODEL_VENDORS.map((v) => [v.id, v]));
+
+      function stripOneM(modelId) {
+        const trimmed = (modelId || "").trim();
+        const low = trimmed.toLowerCase();
+        for (const suffix of ["[1m]", "-1m"]) {
+          if (low.endsWith(suffix)) {
+            return { bare: trimmed.slice(0, trimmed.length - suffix.length).trimEnd(), is1m: true };
+          }
+        }
+        return { bare: trimmed, is1m: false };
+      }
+
+      function lookupModelMeta(modelId, metaMap) {
+        if (!modelId || !metaMap || typeof metaMap !== "object") return null;
+        if (metaMap[modelId]) return metaMap[modelId];
+        const { bare } = stripOneM(modelId);
+        if (bare && metaMap[bare]) return metaMap[bare];
+        if (bare && metaMap[`${bare}[1m]`]) return metaMap[`${bare}[1m]`];
+        return null;
+      }
+
+      function matchBuiltInVendor(rawText) {
+        const s = (rawText || "").trim().toLowerCase();
+        if (!s) return null;
+        if (/(^|[\s/:_-])(anthropic|claude)/.test(s)) return MODEL_VENDOR_BY_ID.anthropic;
+        if (/(^|[\s/:_-])(openai|chatgpt|gpt[-.\s0-9]|o1($|[-_])|o3($|[-_])|o4($|[-_])|codex)/.test(s)) return MODEL_VENDOR_BY_ID.openai;
+        if (/(^|[\s/:_-])(google|gemini|gemma|palm|imagen)/.test(s)) return MODEL_VENDOR_BY_ID.google;
+        if (/(^|[\s/:_-])deepseek/.test(s)) return MODEL_VENDOR_BY_ID.deepseek;
+        if (/(^|[\s/:_-])(zhipu|bigmodel|z-ai|zai|chatglm|glm[-.\s0-9]|glm$|codegeex|cogview)/.test(s)) return MODEL_VENDOR_BY_ID.zhipu;
+        if (/(^|[\s/:_-])(minimax|abab)/.test(s)) return MODEL_VENDOR_BY_ID.minimax;
+        if (/(^|[\s/:_-])(moonshot|kimi)/.test(s)) return MODEL_VENDOR_BY_ID.moonshot;
+        if (/(^|[\s/:_-])(qwen|qwq|qvq|alibaba|aliyun|dashscope|tongyi)/.test(s)) return MODEL_VENDOR_BY_ID.qwen;
+        if (/(^|[\s/:_-])(doubao|bytedance|volcengine|volces|ark|seed[-_])/.test(s)) return MODEL_VENDOR_BY_ID.doubao;
+        if (/(^|[\s/:_-])(x-ai|xai|grok)/.test(s)) return MODEL_VENDOR_BY_ID.xai;
+        if (/(^|[\s/:_-])(meta-llama|meta$|llama)/.test(s)) return MODEL_VENDOR_BY_ID.meta;
+        if (/(^|[\s/:_-])(mistral|mixtral|codestral|pixtral|ministral)/.test(s)) return MODEL_VENDOR_BY_ID.mistral;
+        if (/(^|[\s/:_-])(baidu|ernie|wenxin)/.test(s)) return MODEL_VENDOR_BY_ID.baidu;
+        if (/(^|[\s/:_-])(tencent|hunyuan)/.test(s)) return MODEL_VENDOR_BY_ID.tencent;
+        if (/(^|[\s/:_-])(stepfun|step[-.\s0-9])/.test(s)) return MODEL_VENDOR_BY_ID.stepfun;
+        return null;
+      }
+
+      function resolveModelVendor(modelId, meta) {
+        const { bare } = stripOneM(modelId);
+        // 1. Check slash prefix (e.g. "anthropic/claude-sonnet-4", "deepseek-ai/DeepSeek-V3")
+        const slashIdx = bare.indexOf("/");
+        if (slashIdx > 0) {
+          const prefix = bare.slice(0, slashIdx);
+          const byPrefix = matchBuiltInVendor(prefix);
+          if (byPrefix) return byPrefix;
+        }
+        // 2. Check model id patterns directly (high precision for multi-vendor relays)
+        const byModel = matchBuiltInVendor(bare);
+        if (byModel) return byModel;
+        // 3. Check upstream vendor / owned_by
+        const rawVendor = (meta?.vendor || "").trim();
+        if (rawVendor) {
+          const byVendor = matchBuiltInVendor(rawVendor);
+          if (byVendor) return byVendor;
+          return {
+            id: `custom:${rawVendor.toLowerCase()}`,
+            label: rawVendor,
+            icon: "v-other",
+            order: 90,
+          };
+        }
+        // 4. Fallback to custom slash prefix if present
+        if (slashIdx > 0) {
+          const prefix = bare.slice(0, slashIdx).trim();
+          if (prefix) {
+            return {
+              id: `custom:${prefix.toLowerCase()}`,
+              label: prefix,
+              icon: "v-other",
+              order: 92,
+            };
+          }
+        }
+        return MODEL_VENDOR_BY_ID.other;
+      }
+
+      function uiVendorIcon(vendor) {
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("class", "v-icon");
+        svg.setAttribute("aria-hidden", "true");
+        const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+        use.setAttribute("href", `#${vendor?.icon || "v-other"}`);
+        svg.appendChild(use);
+        return svg;
+      }
+
+      function formatContextShort(tokens) {
+        if (!tokens || tokens <= 0) return "";
+        if (tokens >= 1_000_000) {
+          const m = tokens / 1_000_000;
+          return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
+        }
+        if (tokens >= 1000) {
+          return `${Math.round(tokens / 1000)}K`;
+        }
+        return String(tokens);
+      }
+
+      function buildModelInfoText(modelId, meta, vendor) {
+        const { bare, is1m } = stripOneM(modelId);
+        const lines = [];
+        if (meta?.display_name && meta.display_name !== bare) {
+          lines.push(`${meta.display_name}`);
+          lines.push(`ID: ${bare}`);
+        } else {
+          lines.push(`模型: ${bare}`);
+        }
+        if (vendor?.label) lines.push(`厂商: ${vendor.label}`);
+        const ctx = meta?.context_length ? formatContextShort(meta.context_length) : is1m ? "1M" : "";
+        const maxOut = meta?.max_output_tokens ? formatContextShort(meta.max_output_tokens) : "";
+        if (ctx || maxOut) {
+          const parts = [];
+          if (ctx) parts.push(`上下文 ${ctx}`);
+          if (maxOut) parts.push(`输出 ${maxOut}`);
+          lines.push(parts.join(" · "));
+        }
+        const caps = [];
+        if (meta?.supports_vision) caps.push("视觉/图像");
+        if (meta?.supports_reasoning) caps.push("深度推理");
+        if (is1m || (meta?.context_length && meta.context_length >= 1_000_000)) caps.push("1M 长上下文");
+        if (caps.length) lines.push(`能力: ${caps.join("、")}`);
+        if (meta?.billing_detail) {
+          lines.push(`计费: ${meta.billing_detail}`);
+        } else if (meta?.billing_label) {
+          lines.push(`计费: ${meta.billing_label}`);
+        }
+        if (meta?.discount_label) lines.push(`优惠: ${meta.discount_label}`);
+        if (meta?.description) lines.push(meta.description);
+        return lines.join("\n");
+      }
+
+      function groupModelsByVendor(models, metaMap) {
+        const groupsMap = new Map();
+        for (const modelId of models) {
+          const meta = lookupModelMeta(modelId, metaMap);
+          const vendor = resolveModelVendor(modelId, meta);
+          let group = groupsMap.get(vendor.id);
+          if (!group) {
+            group = { vendor, items: [] };
+            groupsMap.set(vendor.id, group);
+          }
+          group.items.push({ id: modelId, meta, vendor });
+        }
+        return Array.from(groupsMap.values()).sort((a, b) => {
+          if (a.vendor.order !== b.vendor.order) return a.vendor.order - b.vendor.order;
+          return a.vendor.label.localeCompare(b.vendor.label, "zh-CN");
+        });
+      }
+
+      function appendModelBadges(container, modelId, meta) {
+        const { is1m } = stripOneM(modelId);
+        if (meta?.discount_label) {
+          container.appendChild(uiEl("span", "mp-tag discount", meta.discount_label));
+        }
+        if (Array.isArray(meta?.tags)) {
+          for (const tag of meta.tags.slice(0, 3)) {
+            container.appendChild(uiEl("span", "mp-tag", tag));
+          }
+        }
+        if (is1m || (meta?.context_length && meta.context_length >= 1_000_000)) {
+          container.appendChild(uiEl("span", "mp-tag ctx1m", "1M"));
+        }
+        if (meta?.supports_vision) {
+          const wrap = uiEl("span", "mp-cap-icon");
+          wrap.title = "支持视觉/图片输入";
+          wrap.appendChild(uiIcon("i-image", "i-sm"));
+          container.appendChild(wrap);
+        }
+        if (meta?.supports_reasoning) {
+          const wrap = uiEl("span", "mp-cap-icon");
+          wrap.title = "支持深度推理";
+          wrap.appendChild(uiIcon("i-brain", "i-sm"));
+          container.appendChild(wrap);
+        }
+      }
+
+      let activeModelTooltipEl = null;
+      function hideModelInfoTooltip() {
+        if (activeModelTooltipEl) {
+          activeModelTooltipEl.remove();
+          activeModelTooltipEl = null;
+        }
+      }
+      function showModelInfoTooltip(anchor, text) {
+        hideModelInfoTooltip();
+        if (!text) return;
+        const tip = uiEl("div", "mp-tooltip", text);
+        document.body.appendChild(tip);
+        activeModelTooltipEl = tip;
+        const rect = anchor.getBoundingClientRect();
+        const tipRect = tip.getBoundingClientRect();
+        let left = rect.right - tipRect.width;
+        if (left < 10) left = Math.max(10, rect.left);
+        if (left + tipRect.width > window.innerWidth - 10) {
+          left = Math.max(10, window.innerWidth - tipRect.width - 10);
+        }
+        let top = rect.top - tipRect.height - 8;
+        if (top < 10) top = rect.bottom + 8;
+        tip.style.left = `${left}px`;
+        tip.style.top = `${top}px`;
+      }
+
+      function createModelInfoBadge(modelId, meta, vendor) {
+        const infoBtn = uiEl("span", "mp-info-btn");
+        infoBtn.setAttribute("role", "button");
+        infoBtn.setAttribute("tabindex", "-1");
+        infoBtn.setAttribute("aria-label", "查看模型详情");
+        infoBtn.appendChild(uiIcon("i-info", "i-sm"));
+        const text = buildModelInfoText(modelId, meta, vendor);
+        infoBtn.addEventListener("mouseenter", () => showModelInfoTooltip(infoBtn, text));
+        infoBtn.addEventListener("mouseleave", hideModelInfoTooltip);
+        infoBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          showModelInfoTooltip(infoBtn, text);
+        });
+        return infoBtn;
+      }
+
+      const MODEL_AUTO_SYNC_INTERVAL_MS = 10 * 60 * 1000;
+      const MODEL_STALE_MS = 5 * 60 * 1000;
+      const providerLastSyncedAt = new Map();
+      let allProvidersLastSyncedAt = 0;
+      let allProvidersSyncInFlight = null;
+      const providerSyncInFlight = new Map();
+      let pendingModelSyncViewRefresh = false;
+
+      async function refreshAllViewsAfterModelSync() {
+        if (activeModelPopover) {
+          pendingModelSyncViewRefresh = true;
+          return;
+        }
+        pendingModelSyncViewRefresh = false;
+        const formOpen = providerForm && providerForm.style.display !== "none";
+        const tasks = [
+          refreshCliList(),
+          refreshClaudeDesktopCard(),
+          refreshCodexDesktopCard(),
+          refreshAntigravityDesktopCard(),
+          refreshDeepSeekDesktopCard(),
+        ];
+        if (!formOpen) tasks.push(refreshProviderList());
+        await Promise.allSettled(tasks);
+      }
+
+      async function syncAllProvidersModels({ force = false } = {}) {
+        const now = Date.now();
+        if (!force && now - allProvidersLastSyncedAt < MODEL_STALE_MS) {
+          return [];
+        }
+        if (allProvidersSyncInFlight) return allProvidersSyncInFlight;
+        allProvidersSyncInFlight = (async () => {
+          try {
+            const results = await invoke("sync_all_provider_models");
+            const doneAt = Date.now();
+            allProvidersLastSyncedAt = doneAt;
+            let anyChanged = false;
+            for (const res of results || []) {
+              providerLastSyncedAt.set(res.provider_id, doneAt);
+              if (res.changed) anyChanged = true;
+            }
+            if (anyChanged) {
+              await refreshAllViewsAfterModelSync();
+            }
+            return results || [];
+          } catch (_) {
+            return [];
+          } finally {
+            allProvidersSyncInFlight = null;
+          }
+        })();
+        return allProvidersSyncInFlight;
+      }
+
+      async function syncSingleProviderModels(providerId) {
+        if (!providerId) return null;
+        if (providerSyncInFlight.has(providerId)) {
+          return providerSyncInFlight.get(providerId);
+        }
+        const promise = (async () => {
+          try {
+            const res = await invoke("sync_provider_models", { providerId });
+            providerLastSyncedAt.set(providerId, Date.now());
+            if (res?.changed) {
+              if (activeModelPopover) pendingModelSyncViewRefresh = true;
+              else await refreshAllViewsAfterModelSync();
+            }
+            return res;
+          } finally {
+            providerSyncInFlight.delete(providerId);
+          }
+        })();
+        providerSyncInFlight.set(providerId, promise);
+        return promise;
+      }
+
+      let activeModelPopover = null;
+
+      function closeActiveModelPicker() {
+        hideModelInfoTooltip();
+        if (!activeModelPopover) return;
+        const { el, cleanup } = activeModelPopover;
+        activeModelPopover = null;
+        cleanup();
+        el.remove();
+        if (pendingModelSyncViewRefresh) {
+          refreshAllViewsAfterModelSync();
+        }
+      }
+
+      function positionModelPopover(pop, anchorEl) {
+        const rect = anchorEl.getBoundingClientRect();
+        const popW = Math.min(356, window.innerWidth - 20);
+        pop.style.width = `${popW}px`;
+        const popRect = pop.getBoundingClientRect();
+        let left = rect.left;
+        if (left + popW > window.innerWidth - 10) {
+          left = Math.max(10, rect.right - popW);
+        }
+        if (left < 10) left = 10;
+        const spaceBelow = window.innerHeight - rect.bottom - 12;
+        const spaceAbove = rect.top - 12;
+        let top = rect.bottom + 6;
+        if (spaceBelow < Math.min(popRect.height, 300) && spaceAbove > spaceBelow) {
+          top = Math.max(10, rect.top - popRect.height - 6);
+        }
+        pop.style.left = `${left}px`;
+        pop.style.top = `${top}px`;
+      }
+
+      function openModelPickerPopover({
+        anchorEl,
+        title = "选择模型",
+        models = [],
+        selectedModel = "",
+        metaMap = {},
+        allowEmpty = false,
+        emptyLabel = "跟随主模型（清空映射）",
+        emptyHint = "暂无可选模型，可先在供应商配置中拉取模型列表",
+        onSelect,
+        onRefresh,
+        autoRefreshOnOpen = false,
+      }) {
+        if (activeModelPopover && activeModelPopover.anchorEl === anchorEl) {
+          closeActiveModelPicker();
+          return;
+        }
+        closeActiveModelPicker();
+
+        let currentModels = Array.isArray(models) ? [...models] : [];
+        let currentMetaMap = metaMap && typeof metaMap === "object" ? { ...metaMap } : {};
+        let isClosed = false;
+
+        const pop = uiEl("div", "mp-popover");
+        pop.setAttribute("role", "dialog");
+        pop.setAttribute("aria-label", title);
+
+        const head = uiEl("div", "mp-pop-head");
+        const titleRow = uiEl("div", "mp-pop-title-row");
+        const titleRight = uiEl("span", "mp-pop-title-right");
+        const syncNote = uiEl("span", "mp-pop-sync-note", "");
+        const countSpan = uiEl(
+          "span",
+          "mp-group-count",
+          currentModels.length ? `${currentModels.length} 个模型` : ""
+        );
+        titleRight.append(syncNote, countSpan);
+
+        let refreshBtn = null;
+        async function triggerRefresh(manual) {
+          if (typeof onRefresh !== "function" || !refreshBtn || refreshBtn.disabled) return;
+          refreshBtn.disabled = true;
+          refreshBtn.classList.add("spinning");
+          syncNote.classList.remove("err");
+          syncNote.textContent = manual ? "刷新中…" : "同步中…";
+          try {
+            const updated = await onRefresh({ manual });
+            if (isClosed) return;
+            if (updated && Array.isArray(updated.models)) {
+              currentModels = updated.models;
+              currentMetaMap = updated.metaMap || {};
+              countSpan.textContent = currentModels.length ? `${currentModels.length} 个模型` : "";
+              renderList();
+              positionModelPopover(pop, anchorEl);
+            }
+            syncNote.textContent = updated?.statusText || (manual ? "已同步" : "");
+            if (syncNote.textContent) {
+              setTimeout(() => {
+                if (!isClosed && syncNote.textContent && !syncNote.classList.contains("err")) {
+                  syncNote.textContent = "";
+                }
+              }, 3500);
+            }
+          } catch (err) {
+            if (!isClosed && manual) {
+              syncNote.classList.add("err");
+              syncNote.textContent = "刷新失败";
+              syncNote.title = String(err);
+            } else if (!isClosed) {
+              syncNote.textContent = "";
+            }
+          } finally {
+            if (refreshBtn) {
+              refreshBtn.disabled = false;
+              refreshBtn.classList.remove("spinning");
+            }
+          }
+        }
+
+        if (typeof onRefresh === "function") {
+          refreshBtn = uiEl("button", "mp-pop-refresh-btn");
+          refreshBtn.type = "button";
+          refreshBtn.title = "立即从上游刷新模型列表";
+          refreshBtn.setAttribute("aria-label", "刷新模型列表");
+          refreshBtn.appendChild(uiIcon("i-reinstall", "i-sm"));
+          refreshBtn.onclick = () => triggerRefresh(true);
+          titleRight.appendChild(refreshBtn);
+        }
+
+        titleRow.append(uiEl("span", null, title), titleRight);
+        head.appendChild(titleRow);
+
+        const searchWrap = uiEl("div", "mp-pop-search");
+        searchWrap.appendChild(uiIcon("i-search", "i-sm"));
+        const searchInput = document.createElement("input");
+        searchInput.type = "text";
+        searchInput.placeholder = "搜索模型名或厂商…";
+        searchInput.setAttribute("autocomplete", "off");
+        const clearBtn = document.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.className = "mp-pop-clear";
+        clearBtn.title = "清空搜索";
+        clearBtn.hidden = true;
+        clearBtn.appendChild(uiIcon("i-x", "i-sm"));
+        searchWrap.append(searchInput, clearBtn);
+        head.appendChild(searchWrap);
+        pop.appendChild(head);
+
+        const listEl = uiEl("div", "mp-pop-list");
+        pop.appendChild(listEl);
+
+        const expandedGroups = new Set();
+        const GROUP_INITIAL_LIMIT = 6;
+
+        function renderList() {
+          hideModelInfoTooltip();
+          const q = searchInput.value.trim().toLowerCase();
+          clearBtn.hidden = !q;
+          listEl.innerHTML = "";
+
+          if (allowEmpty && selectedModel) {
+            const resetBtn = uiEl("button", "mp-pop-reset");
+            resetBtn.type = "button";
+            resetBtn.append(uiEl("span", null, emptyLabel), uiIcon("i-x", "i-sm"));
+            resetBtn.onclick = () => {
+              closeActiveModelPicker();
+              if (typeof onSelect === "function") onSelect("");
+            };
+            listEl.appendChild(resetBtn);
+          }
+
+          const filtered = currentModels.filter((modelId) => {
+            if (!q) return true;
+            const meta = lookupModelMeta(modelId, currentMetaMap);
+            const vendor = resolveModelVendor(modelId, meta);
+            const haystack = [
+              modelId,
+              meta?.display_name || "",
+              vendor.label,
+              vendor.id,
+              ...(Array.isArray(meta?.tags) ? meta.tags : []),
+            ]
+              .join(" ")
+              .toLowerCase();
+            return haystack.includes(q);
+          });
+
+          if (filtered.length === 0) {
+            listEl.appendChild(
+              uiEl("div", "mp-empty", currentModels.length === 0 ? emptyHint : "没有匹配的模型")
+            );
+            return;
+          }
+
+          const groups = groupModelsByVendor(filtered, currentMetaMap);
+          for (const group of groups) {
+            const groupEl = uiEl("div", "mp-group");
+            const groupHead = uiEl("div", "mp-group-head");
+            const leftHead = uiEl("span", "mp-group-head-left");
+            leftHead.append(uiVendorIcon(group.vendor), uiEl("span", null, group.vendor.label));
+            groupHead.append(leftHead, uiEl("span", "mp-group-count", String(group.items.length)));
+            groupEl.appendChild(groupHead);
+
+            const isExpanded = !!q || expandedGroups.has(group.vendor.id);
+            let visibleItems = group.items;
+            let hiddenCount = 0;
+            if (!isExpanded && group.items.length > GROUP_INITIAL_LIMIT) {
+              visibleItems = group.items.slice(0, GROUP_INITIAL_LIMIT);
+              if (
+                selectedModel &&
+                !visibleItems.some((it) => it.id === selectedModel)
+              ) {
+                const selItem = group.items.find((it) => it.id === selectedModel);
+                if (selItem) {
+                  visibleItems = [...visibleItems.slice(0, GROUP_INITIAL_LIMIT - 1), selItem];
+                }
+              }
+              hiddenCount = group.items.length - visibleItems.length;
+            }
+
+            for (const item of visibleItems) {
+              const { bare } = stripOneM(item.id);
+              const labelText = item.meta?.display_name || bare;
+              const isSelected = item.id === selectedModel;
+              const btn = uiEl("button", isSelected ? "mp-item selected" : "mp-item");
+              btn.type = "button";
+              btn.dataset.modelId = item.id;
+
+              const main = uiEl("span", "mp-item-main");
+              main.appendChild(uiVendorIcon(item.vendor));
+              const textWrap = uiEl("span", "mp-item-text");
+              const nameSpan = uiEl("span", "mp-item-name", labelText);
+              nameSpan.title = item.id;
+              textWrap.appendChild(nameSpan);
+              appendModelBadges(textWrap, item.id, item.meta);
+              main.appendChild(textWrap);
+
+              const right = uiEl("span", "mp-item-right");
+              if (item.meta?.billing_label) {
+                right.appendChild(uiEl("span", "mp-bill", item.meta.billing_label));
+              }
+              right.appendChild(createModelInfoBadge(item.id, item.meta, item.vendor));
+              if (isSelected) {
+                right.appendChild(uiIcon("i-check", "i-sm"));
+              }
+
+              btn.append(main, right);
+              btn.onclick = () => {
+                closeActiveModelPicker();
+                if (typeof onSelect === "function") onSelect(item.id);
+              };
+              groupEl.appendChild(btn);
+            }
+
+            if (hiddenCount > 0) {
+              const moreBtn = uiEl(
+                "button",
+                "mp-more-btn",
+                `加载更多（还有 ${hiddenCount} 个）`
+              );
+              moreBtn.type = "button";
+              moreBtn.onclick = () => {
+                expandedGroups.add(group.vendor.id);
+                renderList();
+                positionModelPopover(pop, anchorEl);
+              };
+              groupEl.appendChild(moreBtn);
+            }
+
+            listEl.appendChild(groupEl);
+          }
+        }
+
+        searchInput.oninput = renderList;
+        clearBtn.onclick = () => {
+          searchInput.value = "";
+          renderList();
+          searchInput.focus({ preventScroll: true });
+        };
+        searchInput.addEventListener("keydown", (e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            closeActiveModelPicker();
+          } else if (e.key === "Enter") {
+            const firstBtn = listEl.querySelector(".mp-item");
+            if (firstBtn) {
+              e.preventDefault();
+              firstBtn.click();
+            }
+          }
+        });
+
+        document.body.appendChild(pop);
+        renderList();
+        positionModelPopover(pop, anchorEl);
+        searchInput.focus({ preventScroll: true });
+
+        const onOutsideMouseDown = (e) => {
+          if (pop.contains(e.target) || anchorEl.contains(e.target)) return;
+          closeActiveModelPicker();
+        };
+        const onKeyDown = (e) => {
+          if (e.key === "Escape") closeActiveModelPicker();
+        };
+        const onReposition = (e) => {
+          if (e && e.target && pop.contains(e.target)) return;
+          if (!document.body.contains(anchorEl)) {
+            closeActiveModelPicker();
+            return;
+          }
+          positionModelPopover(pop, anchorEl);
+        };
+        document.addEventListener("mousedown", onOutsideMouseDown, true);
+        document.addEventListener("keydown", onKeyDown, true);
+        window.addEventListener("resize", onReposition);
+        window.addEventListener("scroll", onReposition, true);
+
+        activeModelPopover = {
+          anchorEl,
+          el: pop,
+          cleanup: () => {
+            isClosed = true;
+            document.removeEventListener("mousedown", onOutsideMouseDown, true);
+            document.removeEventListener("keydown", onKeyDown, true);
+            window.removeEventListener("resize", onReposition);
+            window.removeEventListener("scroll", onReposition, true);
+          },
+        };
+
+        if (autoRefreshOnOpen && typeof onRefresh === "function") {
+          triggerRefresh(false);
+        }
+      }
+
+      // 路由信号线：工具 → Agent Hub 代理 → 供应商下拉 (+ 厂商分组模型选择器) + 开关（或：工具 ⇢ 官方登录）
       function uiRouteLine({
         toolId,
         toolName,
@@ -2378,7 +3698,10 @@
         onSelectModel,
         onToggleEnabled,
       }) {
-        const hasProvider = !!(activeProviderId && providers.some((p) => p.id === activeProviderId));
+        const activeProvider = activeProviderId
+          ? providers.find((p) => p.id === activeProviderId)
+          : null;
+        const hasProvider = !!activeProvider;
         const routed = !!(hasProvider && enabled);
         const line = uiEl("div", routed ? "signal routed" : "signal official");
 
@@ -2423,22 +3746,75 @@
           end.appendChild(dest);
 
           if (routed && Array.isArray(models) && models.length > 0 && typeof onSelectModel === "function") {
+            const metaMap = activeProvider?.model_meta || {};
+            const currentModel = selectedModel || models[0];
+            const currentMeta = lookupModelMeta(currentModel, metaMap);
+            const currentVendor = resolveModelVendor(currentModel, currentMeta);
+            const hasCustomTiers = !!(
+              activeProvider?.haiku_model ||
+              activeProvider?.sonnet_model ||
+              activeProvider?.opus_model
+            );
+
             const modelNode = uiEl("span", "node dest");
             modelNode.title =
               toolId === "claude-code"
-                ? "当前模型（Haiku / Sonnet / Opus 三档自动共用该模型）"
+                ? hasCustomTiers
+                  ? "当前主模型（供应商已单独配置 Haiku / Sonnet / Opus 分档映射）"
+                  : "当前模型（Haiku / Sonnet / Opus 三档自动共用该模型）"
                 : "当前默认模型";
-            const modelSelect = document.createElement("select");
-            modelSelect.setAttribute("aria-label", `${toolName} 模型`);
-            for (const m of models) {
-              const opt = document.createElement("option");
-              opt.value = m;
-              opt.textContent = m;
-              if (m === selectedModel) opt.selected = true;
-              modelSelect.appendChild(opt);
+
+            const modelBtn = uiEl("button", "mp-trigger");
+            modelBtn.type = "button";
+            modelBtn.setAttribute("aria-label", `${toolName} 模型`);
+            const { bare } = stripOneM(currentModel);
+            modelBtn.append(
+              uiVendorIcon(currentVendor),
+              uiEl("span", "mp-trigger-label", currentMeta?.display_name || bare)
+            );
+            if (currentMeta?.billing_label) {
+              modelBtn.appendChild(uiEl("span", "mp-trigger-bill", currentMeta.billing_label));
             }
-            modelSelect.onchange = () => onSelectModel(modelSelect.value, modelSelect);
-            modelNode.appendChild(modelSelect);
+            const chev = uiIcon("i-chevron", "i-chev");
+            modelBtn.appendChild(chev);
+
+            modelBtn.onclick = () => {
+              const lastSync = providerLastSyncedAt.get(activeProvider.id) || 0;
+              const isStale = Date.now() - lastSync >= MODEL_STALE_MS;
+              openModelPickerPopover({
+                anchorEl: modelBtn,
+                title: `${toolName} · 主模型`,
+                models,
+                selectedModel: currentModel,
+                metaMap,
+                autoRefreshOnOpen: isStale,
+                onRefresh: async ({ manual }) => {
+                  const res = await syncSingleProviderModels(activeProvider.id);
+                  if (!res?.provider) return null;
+                  const nextModels = getProviderAvailableModels(res.provider);
+                  let statusText = "";
+                  if (res.added > 0 || res.removed > 0) {
+                    const parts = [];
+                    if (res.added > 0) parts.push(`+${res.added}`);
+                    if (res.removed > 0) parts.push(`-${res.removed}`);
+                    statusText = `已更新 ${parts.join(" / ")}`;
+                  } else if (manual) {
+                    statusText = "已是最新";
+                  }
+                  return {
+                    models: nextModels,
+                    metaMap: res.provider.model_meta || {},
+                    statusText,
+                  };
+                },
+                onSelect: (nextModel) => {
+                  if (nextModel && nextModel !== currentModel) {
+                    onSelectModel(nextModel, modelBtn);
+                  }
+                },
+              });
+            };
+            modelNode.appendChild(modelBtn);
             end.appendChild(modelNode);
           }
 
@@ -4294,6 +5670,7 @@
         if (!document.getElementById("name").value) {
           document.getElementById("name").value = opt.value;
         }
+        syncAllProviderModelCombos();
       });
 
       document.getElementById("api-key-toggle").onclick = () => {
@@ -4338,6 +5715,114 @@
       let providerCatalog = [];
       let providerModels = [];
       let providerModelSelected = new Set();
+      let providerModelMeta = {};
+
+      const PROVIDER_COMBO_FIELDS = [
+        { id: "model", title: "默认主模型", allowEmpty: false },
+        { id: "haiku_model", title: "Haiku 档位映射", allowEmpty: true },
+        { id: "sonnet_model", title: "Sonnet 档位映射", allowEmpty: true },
+        { id: "opus_model", title: "Opus 档位映射", allowEmpty: true },
+      ];
+
+      function getFormCandidateModels() {
+        const out = [];
+        const addUnique = (raw) => {
+          const m = (raw || "").trim();
+          if (m && !out.includes(m)) out.push(m);
+        };
+        addUnique(document.getElementById("model").value);
+        for (const m of providerModels) addUnique(m);
+        for (const m of providerCatalog) addUnique(m);
+        for (const m of providerModelSelected) addUnique(m);
+        for (const id of ["haiku_model", "sonnet_model", "opus_model"]) {
+          addUnique(document.getElementById(id).value);
+        }
+        return out;
+      }
+
+      function updateTierBadge() {
+        const configured = ["haiku_model", "sonnet_model", "opus_model"].filter(
+          (id) => document.getElementById(id).value.trim().length > 0
+        ).length;
+        const badge = document.getElementById("provider-tier-badge");
+        if (!badge) return;
+        if (configured > 0) {
+          badge.textContent = `已配置 ${configured} 档`;
+          badge.classList.add("configured");
+        } else {
+          badge.textContent = "跟随主模型";
+          badge.classList.remove("configured");
+        }
+      }
+
+      function syncModelComboField(fieldId) {
+        const input = document.getElementById(fieldId);
+        const iconSlot = document.getElementById(`${fieldId}-icon`);
+        const billSlot = document.getElementById(`${fieldId}-bill`);
+        const clearBtn = document.getElementById(`${fieldId}-clear`);
+        if (!input || !iconSlot || !billSlot) return;
+        const val = input.value.trim();
+        iconSlot.innerHTML = "";
+        if (val) {
+          const meta = lookupModelMeta(val, providerModelMeta);
+          const vendor = resolveModelVendor(val, meta);
+          iconSlot.appendChild(uiVendorIcon(vendor));
+          billSlot.textContent = meta?.billing_label || "";
+        } else {
+          iconSlot.appendChild(uiVendorIcon(MODEL_VENDOR_BY_ID.other));
+          billSlot.textContent = "";
+        }
+        if (clearBtn) clearBtn.hidden = !val;
+        updateTierBadge();
+      }
+
+      function syncAllProviderModelCombos() {
+        for (const field of PROVIDER_COMBO_FIELDS) {
+          syncModelComboField(field.id);
+        }
+      }
+
+      for (const field of PROVIDER_COMBO_FIELDS) {
+        const input = document.getElementById(field.id);
+        const pickBtn = document.getElementById(`${field.id}-pick-btn`);
+        const clearBtn = document.getElementById(`${field.id}-clear`);
+        const combo = document.getElementById(`${field.id}-combo`);
+        input.addEventListener("input", () => syncModelComboField(field.id));
+        if (clearBtn) {
+          clearBtn.onclick = () => {
+            input.value = "";
+            syncModelComboField(field.id);
+          };
+        }
+        pickBtn.onclick = () => {
+          const hasBaseUrl = !!document.getElementById("base_url").value.trim();
+          openModelPickerPopover({
+            anchorEl: combo,
+            title: field.title,
+            models: getFormCandidateModels(),
+            selectedModel: input.value.trim(),
+            metaMap: providerModelMeta,
+            allowEmpty: field.allowEmpty,
+            emptyHint: "尚未拉取模型，可直接输入模型名或点击右上角刷新拉取",
+            autoRefreshOnOpen: hasBaseUrl && providerCatalog.length === 0,
+            onRefresh: hasBaseUrl
+              ? async () => {
+                  await document.getElementById("provider-fetch-models-btn").onclick();
+                  return {
+                    models: getFormCandidateModels(),
+                    metaMap: providerModelMeta,
+                    statusText: providerCatalog.length ? `已同步 ${providerCatalog.length} 个` : "",
+                  };
+                }
+              : undefined,
+            onSelect: (nextModel) => {
+              input.value = nextModel;
+              syncModelComboField(field.id);
+            },
+          });
+        };
+      }
+      syncAllProviderModelCombos();
 
       const providerModelBoxes = () =>
         Array.from(document.querySelectorAll("#provider-models-list input[type=checkbox]"));
@@ -4354,31 +5839,90 @@
       }
 
       function renderProviderModels() {
+        hideModelInfoTooltip();
         const list = document.getElementById("provider-models-list");
         const filter = document.getElementById("provider-models-filter").value.trim().toLowerCase();
         const known = [...providerModels];
         for (const model of providerCatalog) if (!known.includes(model)) known.push(model);
+
+        const matched = known.filter((model) => {
+          if (!filter) return true;
+          const meta = lookupModelMeta(model, providerModelMeta);
+          const vendor = resolveModelVendor(model, meta);
+          const haystack = [
+            model,
+            meta?.display_name || "",
+            vendor.label,
+            vendor.id,
+            ...(Array.isArray(meta?.tags) ? meta.tags : []),
+          ]
+            .join(" ")
+            .toLowerCase();
+          return haystack.includes(filter);
+        });
+
         list.innerHTML = "";
-        let shown = 0;
-        for (const model of known) {
-          if (filter && !model.toLowerCase().includes(filter)) continue;
-          shown += 1;
-          const label = document.createElement("label");
-          const box = document.createElement("input");
-          box.type = "checkbox";
-          box.value = model;
-          box.checked = providerModelSelected.has(model);
-          box.onchange = () => {
-            if (box.checked) providerModelSelected.add(model);
-            else providerModelSelected.delete(model);
-            updateProviderModelCount();
+        const groups = groupModelsByVendor(matched, providerModelMeta);
+        for (const group of groups) {
+          const groupEl = uiEl("div", "mp-cat-group");
+          const head = uiEl("div", "mp-cat-head");
+          const headLeft = uiEl("span", "mp-cat-head-left");
+          const selectedInGroup = group.items.filter((it) => providerModelSelected.has(it.id)).length;
+          headLeft.append(
+            uiVendorIcon(group.vendor),
+            uiEl("span", null, group.vendor.label),
+            uiEl("span", "mp-group-count", `${selectedInGroup}/${group.items.length}`)
+          );
+          const toggleBtn = uiEl(
+            "button",
+            "mp-cat-toggle",
+            selectedInGroup === group.items.length ? "取消本组" : "全选本组"
+          );
+          toggleBtn.type = "button";
+          toggleBtn.onclick = () => {
+            const selectAll = selectedInGroup < group.items.length;
+            for (const item of group.items) {
+              if (selectAll) providerModelSelected.add(item.id);
+              else providerModelSelected.delete(item.id);
+            }
+            renderProviderModels();
           };
-          const text = document.createElement("span");
-          text.textContent = model;
-          label.append(box, text);
-          list.appendChild(label);
+          head.append(headLeft, toggleBtn);
+          groupEl.appendChild(head);
+
+          for (const item of group.items) {
+            const label = document.createElement("label");
+            label.className = "mp-cat-row";
+            const box = document.createElement("input");
+            box.type = "checkbox";
+            box.value = item.id;
+            box.checked = providerModelSelected.has(item.id);
+            box.onchange = () => {
+              if (box.checked) providerModelSelected.add(item.id);
+              else providerModelSelected.delete(item.id);
+              renderProviderModels();
+            };
+
+            const { bare } = stripOneM(item.id);
+            const main = uiEl("span", "mp-item-text");
+            const nameSpan = uiEl("span", "mp-item-name", item.meta?.display_name || bare);
+            nameSpan.title = item.id;
+            main.appendChild(nameSpan);
+            appendModelBadges(main, item.id, item.meta);
+
+            const right = uiEl("span", "mp-item-right");
+            if (item.meta?.billing_label) {
+              right.appendChild(uiEl("span", "mp-bill", item.meta.billing_label));
+            }
+            right.appendChild(createModelInfoBadge(item.id, item.meta, item.vendor));
+
+            label.append(box, main, right);
+            groupEl.appendChild(label);
+          }
+
+          list.appendChild(groupEl);
         }
-        list.style.display = shown ? "block" : "none";
+        list.style.display = matched.length ? "block" : "none";
         updateProviderModelCount();
       }
 
@@ -4404,10 +5948,73 @@
         result.style.color = "var(--text-muted)";
         result.textContent = "拉取中...";
         try {
-          providerCatalog = await invoke("fetch_provider_models", { baseUrl, apiKey, protocol, proxyUrl });
-          result.style.color = "var(--ok)";
-          result.textContent = `拿到 ${providerCatalog.length} 个模型`;
+          const fetched = await invoke("fetch_provider_models_catalog", {
+            baseUrl,
+            apiKey,
+            protocol,
+            proxyUrl,
+          });
+          const nextIds = fetched.map((item) => item.id);
+          const oldBares = new Set(providerModels.map((m) => stripOneM(m).bare));
+          const nextByBare = new Map();
+          for (const id of nextIds) {
+            const b = stripOneM(id).bare;
+            if (b && !nextByBare.has(b)) nextByBare.set(b, id);
+          }
+
+          let billingCount = 0;
+          for (const item of fetched) {
+            if (item.meta && Object.keys(item.meta).length > 0) {
+              providerModelMeta[item.id] = item.meta;
+              if (item.meta.billing_label) billingCount += 1;
+            }
+          }
+
+          const autoSyncChecked = document.getElementById("auto_sync_models").checked;
+          if (autoSyncChecked || providerModelSelected.size === 0) {
+            // Preserve order of still-present models, drop retired ones, append newly added ones
+            const merged = [];
+            const seenBares = new Set();
+            for (const oldId of providerModels) {
+              const b = stripOneM(oldId).bare;
+              if (b && nextByBare.has(b) && !seenBares.has(b)) {
+                seenBares.add(b);
+                merged.push(nextByBare.get(b));
+              }
+            }
+            for (const id of nextIds) {
+              const b = stripOneM(id).bare;
+              if (b && !seenBares.has(b)) {
+                seenBares.add(b);
+                merged.push(id);
+              }
+            }
+            const addedCount = Array.from(seenBares).filter((b) => !oldBares.has(b)).length;
+            const removedCount = Array.from(oldBares).filter((b) => !seenBares.has(b)).length;
+            providerCatalog = merged;
+            providerModels = [...merged];
+            providerModelSelected = new Set(merged);
+            const extras = [];
+            if (oldBares.size > 0 && addedCount > 0) extras.push(`新增 ${addedCount} 个`);
+            if (oldBares.size > 0 && removedCount > 0) extras.push(`移除 ${removedCount} 个已下线`);
+            if (billingCount > 0) extras.push(`含 ${billingCount} 个计费`);
+            result.style.color = "var(--ok)";
+            result.textContent = extras.length
+              ? `拿到 ${merged.length} 个模型（已自动勾选，${extras.join(" · ")}）`
+              : `拿到 ${merged.length} 个模型（已自动勾选）`;
+          } else {
+            providerCatalog = nextIds;
+            const addedCount = nextIds.filter((id) => !oldBares.has(stripOneM(id).bare)).length;
+            const extras = [];
+            if (addedCount > 0) extras.push(`发现 ${addedCount} 个新模型`);
+            if (billingCount > 0) extras.push(`含 ${billingCount} 个计费`);
+            result.style.color = "var(--ok)";
+            result.textContent = extras.length
+              ? `拿到 ${providerCatalog.length} 个模型（${extras.join(" · ")}）`
+              : `拿到 ${providerCatalog.length} 个模型`;
+          }
           renderProviderModels();
+          syncAllProviderModelCombos();
         } catch (err) {
           result.style.color = "var(--err)";
           result.textContent = `失败: ${err}`;
@@ -4433,7 +6040,7 @@
           box.checked = true;
           providerModelSelected.add(box.value);
         }
-        updateProviderModelCount();
+        renderProviderModels();
       };
 
       document.getElementById("provider-models-none").onclick = () => {
@@ -4441,10 +6048,11 @@
           box.checked = false;
           providerModelSelected.delete(box.value);
         }
-        updateProviderModelCount();
+        renderProviderModels();
       };
 
       function showProviderForm(provider) {
+        closeActiveModelPicker();
         providerForm.style.display = "flex";
         providerIdInput.value = provider?.id ?? "";
         document.getElementById("name").value = provider?.name ?? "";
@@ -4454,27 +6062,45 @@
         document.getElementById("proxy_url").value = provider?.proxy_url ?? "";
         document.getElementById("api_key").value = provider?.api_key ?? "";
         document.getElementById("model").value = provider?.model ?? "";
+        document.getElementById("haiku_model").value = provider?.haiku_model ?? "";
+        document.getElementById("sonnet_model").value = provider?.sonnet_model ?? "";
+        document.getElementById("opus_model").value = provider?.opus_model ?? "";
         document.getElementById("website_url").value = provider?.website_url ?? "";
         document.getElementById("notes").value = provider?.notes ?? "";
         document.getElementById("provider-test-result").textContent = "";
         providerCatalog = [];
         providerModels = Array.isArray(provider?.models) ? [...provider.models] : [];
         providerModelSelected = new Set(providerModels);
+        providerModelMeta =
+          provider?.model_meta && typeof provider.model_meta === "object"
+            ? { ...provider.model_meta }
+            : {};
         document.getElementById("provider-models-filter").value = "";
         document.getElementById("provider-models-result").textContent = "";
+        document.getElementById("auto_sync_models").checked = provider?.auto_sync_models !== false;
+        const tierDetails = document.getElementById("provider-tier-details");
+        if (tierDetails) {
+          tierDetails.open = !!(provider?.haiku_model || provider?.sonnet_model || provider?.opus_model);
+        }
         renderProviderModels();
+        syncAllProviderModelCombos();
         presetSelect.value = "";
         setBtnLabel(document.getElementById("provider-save-btn"), provider ? "保存修改" : "保存");
         providerForm.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
 
       function hideProviderForm() {
+        closeActiveModelPicker();
         providerForm.style.display = "none";
         providerForm.reset();
         providerCatalog = [];
         providerModels = [];
         providerModelSelected = new Set();
+        providerModelMeta = {};
+        const tierDetails = document.getElementById("provider-tier-details");
+        if (tierDetails) tierDetails.open = false;
         renderProviderModels();
+        syncAllProviderModelCombos();
       }
 
       document.getElementById("add-provider-btn").onclick = () => showProviderForm(null);
@@ -4588,9 +6214,14 @@
           const meta = document.createElement("div");
           meta.className = "provider-meta";
           const modelCount = getProviderAvailableModels(provider).length;
+          const tierParts = [];
+          if (provider.haiku_model) tierParts.push(`Haiku=${provider.haiku_model}`);
+          if (provider.sonnet_model) tierParts.push(`Sonnet=${provider.sonnet_model}`);
+          if (provider.opus_model) tierParts.push(`Opus=${provider.opus_model}`);
           meta.textContent =
             `${provider.base_url} · 默认模型 ${provider.model}` +
             (modelCount > 1 ? ` · 共 ${modelCount} 个可选模型` : "") +
+            (tierParts.length ? ` · 档位映射 ${tierParts.join(" / ")}` : "") +
             (provider.proxy_url ? ` · 代理 ${provider.proxy_url}` : "");
           info.appendChild(meta);
 
@@ -4649,6 +6280,9 @@
       providerForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         const id = providerIdInput.value;
+        const haikuModel = document.getElementById("haiku_model").value.trim() || null;
+        const sonnetModel = document.getElementById("sonnet_model").value.trim() || null;
+        const opusModel = document.getElementById("opus_model").value.trim() || null;
         const input = {
           name: document.getElementById("name").value.trim(),
           base_url: document.getElementById("base_url").value.trim(),
@@ -4656,7 +6290,12 @@
           proxy_url: document.getElementById("proxy_url").value.trim(),
           api_key: document.getElementById("api_key").value.trim(),
           model: document.getElementById("model").value.trim(),
+          haiku_model: haikuModel,
+          sonnet_model: sonnetModel,
+          opus_model: opusModel,
           models: providerModelOrder(),
+          model_meta: providerModelMeta,
+          auto_sync_models: document.getElementById("auto_sync_models").checked,
           category: document.getElementById("category").value,
           website_url: document.getElementById("website_url").value.trim(),
           notes: document.getElementById("notes").value.trim(),
@@ -5835,9 +7474,20 @@
       initSessions();
       initRequestLog();
       initTabs();
-      window.addEventListener("focus", () => maybeAutoRefreshDesktopCards());
+      // 启动时后台静默同步一次上游模型列表，之后每 10 分钟及窗口重新聚焦超过 5 分钟自动同步
+      syncAllProvidersModels({ force: true });
+      setInterval(() => {
+        if (document.visibilityState === "visible") syncAllProvidersModels();
+      }, MODEL_AUTO_SYNC_INTERVAL_MS);
+      window.addEventListener("focus", () => {
+        maybeAutoRefreshDesktopCards();
+        syncAllProvidersModels();
+      });
       document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible") maybeAutoRefreshDesktopCards();
+        if (document.visibilityState === "visible") {
+          maybeAutoRefreshDesktopCards();
+          syncAllProvidersModels();
+        }
       });
     </script>
   </body>

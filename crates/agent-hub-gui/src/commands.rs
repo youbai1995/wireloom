@@ -401,6 +401,37 @@ pub fn add_provider(input: proxy::ProviderInput) -> Result<ProviderProfile, Stri
     proxy::add_provider(input).map_err(|e| e.to_string())
 }
 
+async fn resync_injected_configs_for_provider(
+    state: &State<'_, AppState>,
+    provider_id: &str,
+) -> Result<(), String> {
+    if let Some(port) = state.proxy_port().await {
+        for tool_id in ["claude-code", "codex", "antigravity"] {
+            if let Ok(Some(effective)) = proxy::active_provider_for(tool_id) {
+                if effective.id == provider_id {
+                    inject_provider_config(tool_id, &effective, port)?;
+                }
+            }
+        }
+        if let Ok(Some(active)) = proxy::desktop_provider() {
+            if active.id == provider_id
+                && desktop_apps::claude_desktop_config::status(Some(port))
+                    .is_ok_and(|s| s.configured || s.url.is_some())
+            {
+                desktop_apps::claude_desktop_config::sync(&active, port)
+                    .map_err(|e| format!("failed to update Claude Desktop config: {e}"))?;
+            }
+        }
+        if let Ok(Some(active)) = proxy::deepseek_provider() {
+            if active.id == provider_id {
+                desktop_apps::deepseek_config::sync(&active, port)
+                    .map_err(|e| format!("failed to update DeepSeek Harness config: {e}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn update_provider(
     state: State<'_, AppState>,
@@ -414,30 +445,7 @@ pub async fn update_provider(
     // change up on its own — but the tool's config file was written at
     // activation time and would keep serving the old model/tiers. No proxy
     // restart is needed to fix that; only the injected file is stale.
-    if let Some(port) = state.proxy_port().await {
-        for tool_id in ["claude-code", "codex", "antigravity"] {
-            if let Ok(Some(effective)) = proxy::active_provider_for(tool_id) {
-                if effective.id == id {
-                    inject_provider_config(tool_id, &effective, port)?;
-                }
-            }
-        }
-        if let Ok(Some(active)) = proxy::desktop_provider() {
-            if active.id == id
-                && desktop_apps::claude_desktop_config::status(Some(port))
-                    .is_ok_and(|s| s.configured || s.url.is_some())
-            {
-                desktop_apps::claude_desktop_config::sync(&active, port)
-                    .map_err(|e| format!("failed to update Claude Desktop config: {e}"))?;
-            }
-        }
-        if let Ok(Some(active)) = proxy::deepseek_provider() {
-            if active.id == id {
-                desktop_apps::deepseek_config::sync(&active, port)
-                    .map_err(|e| format!("failed to update DeepSeek Harness config: {e}"))?;
-            }
-        }
-    }
+    resync_injected_configs_for_provider(&state, &id).await?;
 
     Ok(updated)
 }
@@ -477,6 +485,112 @@ pub async fn fetch_provider_models(
     proxy::fetch_models_with_options(&base_url, &api_key, kind, proxy_url.as_deref())
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Same upstream `/models` request as `fetch_provider_models`, returning each
+/// model together with any vendor, capability, and billing metadata advertised
+/// by the provider.
+#[tauri::command]
+pub async fn fetch_provider_models_catalog(
+    base_url: String,
+    api_key: String,
+    protocol: Option<String>,
+    proxy_url: Option<String>,
+) -> Result<Vec<proxy::FetchedModel>, String> {
+    let kind = proxy::ProviderProtocol::parse(protocol.as_deref().unwrap_or(""));
+    proxy::fetch_models_catalog_with_options(&base_url, &api_key, kind, proxy_url.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Fetches the live `/models` catalog for one saved provider, merges new models
+/// and metadata into `providers.json`, and re-syncs any active tool configs
+/// pointed at that provider.
+#[tauri::command]
+pub async fn sync_provider_models(
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<proxy::SyncProviderModelsResult, String> {
+    let provider = proxy::list_providers()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|p| p.id == provider_id)
+        .ok_or_else(|| format!("未找到供应商: {provider_id}"))?;
+
+    let protocol = provider.protocol_kind();
+    let proxy_opt = (!provider.proxy_url.trim().is_empty()).then_some(provider.proxy_url.as_str());
+    let fetched = proxy::fetch_models_catalog_with_options(
+        &provider.base_url,
+        &provider.api_key,
+        protocol,
+        proxy_opt,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let _guard = state.lock_provider_sync().await;
+    let result = proxy::apply_synced_catalogs(vec![(provider_id.clone(), fetched)])
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("未找到供应商: {provider_id}"))?;
+
+    if result.changed {
+        let _ = resync_injected_configs_for_provider(&state, &result.provider_id).await;
+    }
+    Ok(result)
+}
+
+/// Concurrently refreshes `/models` for all saved providers in the background,
+/// silently skipping unreachable ones, and writes any changes atomically.
+#[tauri::command]
+pub async fn sync_all_provider_models(
+    state: State<'_, AppState>,
+) -> Result<Vec<proxy::SyncProviderModelsResult>, String> {
+    let providers = proxy::list_providers().map_err(|e| e.to_string())?;
+    if providers.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut set = tokio::task::JoinSet::new();
+    for provider in providers {
+        if provider.base_url.trim().is_empty() {
+            continue;
+        }
+        set.spawn(async move {
+            let protocol = provider.protocol_kind();
+            let proxy_opt =
+                (!provider.proxy_url.trim().is_empty()).then_some(provider.proxy_url.as_str());
+            let fetched = proxy::fetch_models_catalog_with_options(
+                &provider.base_url,
+                &provider.api_key,
+                protocol,
+                proxy_opt,
+            )
+            .await;
+            (provider.id, fetched)
+        });
+    }
+
+    let mut updates = Vec::new();
+    while let Some(joined) = set.join_next().await {
+        if let Ok((id, Ok(fetched))) = joined {
+            updates.push((id, fetched));
+        }
+    }
+
+    if updates.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let _guard = state.lock_provider_sync().await;
+    let results = proxy::apply_synced_catalogs(updates).map_err(|e| e.to_string())?;
+    for res in &results {
+        if res.changed {
+            let _ = resync_injected_configs_for_provider(&state, &res.provider_id).await;
+        }
+    }
+    Ok(results)
 }
 
 fn allowed_external_url(url: &str) -> bool {

@@ -1114,6 +1114,111 @@
         padding: 20px 18px;
         text-align: center;
       }
+      .discovery-panel {
+        background: var(--panel);
+        border: 1px solid var(--cable);
+        border-radius: var(--r-panel);
+        padding: 14px 16px;
+        margin-bottom: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .discovery-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .discovery-title {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13.5px;
+        font-weight: 600;
+        color: var(--ink);
+      }
+      .discovery-sub {
+        font-size: 12px;
+        color: var(--ink-2);
+      }
+      .discovery-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .discovery-row {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 12px;
+        border: 1px solid var(--rule);
+        border-radius: 10px;
+        background: var(--well);
+      }
+      .discovery-row-main {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        flex: 1;
+        min-width: 0;
+      }
+      .discovery-row-main input[type="checkbox"] {
+        margin-top: 3px;
+        flex: none;
+      }
+      .discovery-row-info {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        min-width: 0;
+        flex: 1;
+      }
+      .discovery-row-title {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--ink);
+      }
+      .discovery-row-meta {
+        font-size: 12px;
+        color: var(--ink-2);
+        word-break: break-all;
+      }
+      .discovery-key-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 4px;
+      }
+      .discovery-key-row .inp {
+        max-width: 300px;
+        padding: 4px 8px;
+        font-size: 12px;
+      }
+      .discovery-notice {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+        padding: 9px 14px;
+        margin-bottom: 12px;
+        border-radius: 10px;
+        background: var(--cable-wash);
+        color: var(--cable);
+        font-size: 12.5px;
+      }
+      .discovery-notice.muted {
+        background: var(--well);
+        color: var(--ink-2);
+        border: 1px solid var(--rule);
+      }
 
       /* Forms */
       #provider-form, #mcp-form, #skill-github-form, #skill-local-form {
@@ -2349,14 +2454,20 @@
           <div class="head">
             <div>
               <h1>供应商配置</h1>
-              <p>集中维护 OpenAI 兼容接口的供应商与可用模型池；具体哪个工具使用哪个供应商，请在「工具管理」页切换。</p>
+              <p>集中维护 OpenAI 兼容接口的供应商与可用模型池；支持自动探测本机兼容代理与已有工具配置。</p>
             </div>
-            <button type="button" class="btn quiet" id="add-provider-btn">
-              <svg class="i i-sm" aria-hidden="true"><use href="#i-plug"/></svg><span>+ 添加供应商</span>
-            </button>
+            <div class="row" style="gap:8px;">
+              <button type="button" class="btn quiet" id="discover-providers-btn" title="扫描本机兼容代理端口、已有 CLI/工具配置与 providers.d 目录">
+                <svg class="i i-sm" aria-hidden="true"><use href="#i-reinstall"/></svg><span>自动发现</span>
+              </button>
+              <button type="button" class="btn quiet" id="add-provider-btn">
+                <svg class="i i-sm" aria-hidden="true"><use href="#i-plug"/></svg><span>+ 添加供应商</span>
+              </button>
+            </div>
           </div>
 
           <div id="provider-status"></div>
+          <div id="provider-discovery-panel"></div>
           <div id="provider-list"></div>
 
           <form id="provider-form">
@@ -2811,6 +2922,9 @@
         loadedTabs.add(tab);
         if (tab === "providers") {
           refreshProviderList();
+          if (!discoveryHasRun) {
+            runProviderDiscovery({ autoImport: true, silent: true });
+          }
         } else if (tab === "mcp") {
           refreshMcpList();
         } else if (tab === "skills") {
@@ -6199,6 +6313,338 @@
         }
         return consumers;
       }
+
+      const DISCOVERY_KIND_LABEL = {
+        local_proxy: "本机代理",
+        tool_config: "外部配置",
+        env_var: "环境变量",
+        drop_in_file: "providers.d",
+      };
+      let discoveryHasRun = false;
+      let discoveryBusy = false;
+      let discoveryNoticeText = "";
+      let discoveryNoticeMuted = false;
+      let discoveryReport = { auto_imported: [], candidates: [], dismissed_count: 0 };
+
+      async function refreshAllProviderConsumers() {
+        await refreshProviderList();
+        await refreshCliList();
+        await refreshClaudeDesktopCard();
+        await refreshCodexDesktopCard();
+        await refreshAntigravityDesktopCard();
+        await refreshDeepSeekDesktopCard();
+      }
+
+      function renderProviderDiscoveryPanel() {
+        const container = document.getElementById("provider-discovery-panel");
+        if (!container) return;
+        container.innerHTML = "";
+
+        if (discoveryNoticeText) {
+          const notice = document.createElement("div");
+          notice.className = "discovery-notice" + (discoveryNoticeMuted ? " muted" : "");
+          const msg = document.createElement("span");
+          msg.textContent = discoveryNoticeText;
+          notice.appendChild(msg);
+
+          const right = document.createElement("div");
+          right.className = "row";
+          right.style.gap = "8px";
+          if (discoveryReport.dismissed_count > 0 && discoveryReport.candidates.length === 0) {
+            const showIgnoredBtn = document.createElement("button");
+            showIgnoredBtn.type = "button";
+            showIgnoredBtn.className = "btn quiet";
+            showIgnoredBtn.style.padding = "3px 9px";
+            showIgnoredBtn.style.fontSize = "12px";
+            showIgnoredBtn.textContent = `查看已忽略的 ${discoveryReport.dismissed_count} 项`;
+            showIgnoredBtn.onclick = () =>
+              runProviderDiscovery({ autoImport: false, includeDismissed: true, silent: false });
+            right.appendChild(showIgnoredBtn);
+          }
+          const closeBtn = document.createElement("button");
+          closeBtn.type = "button";
+          closeBtn.className = "btn quiet";
+          closeBtn.style.padding = "2px 8px";
+          closeBtn.style.fontSize = "12px";
+          closeBtn.textContent = "关闭";
+          closeBtn.onclick = () => {
+            discoveryNoticeText = "";
+            renderProviderDiscoveryPanel();
+          };
+          right.appendChild(closeBtn);
+          notice.appendChild(right);
+          container.appendChild(notice);
+        }
+
+        const candidates = discoveryReport.candidates || [];
+        if (candidates.length === 0) {
+          return;
+        }
+
+        const panel = document.createElement("div");
+        panel.className = "discovery-panel";
+
+        const head = document.createElement("div");
+        head.className = "discovery-head";
+        const headLeft = document.createElement("div");
+        const title = document.createElement("div");
+        title.className = "discovery-title";
+        title.textContent = `发现 ${candidates.length} 个可导入的供应商`;
+        const sub = document.createElement("div");
+        sub.className = "discovery-sub";
+        sub.textContent = "来自本机兼容代理端口、已有工具配置或环境变量；勾选后可一键导入（免鉴权本机代理会自动导入）。";
+        headLeft.append(title, sub);
+
+        const headActions = document.createElement("div");
+        headActions.className = "row";
+        headActions.style.gap = "8px";
+
+        const importBtn = document.createElement("button");
+        importBtn.type = "button";
+        importBtn.className = "btn primary";
+        importBtn.textContent = "导入选中";
+
+        const ignoreAllBtn = document.createElement("button");
+        ignoreAllBtn.type = "button";
+        ignoreAllBtn.className = "btn quiet";
+        ignoreAllBtn.textContent = "忽略全部";
+        ignoreAllBtn.onclick = async () => {
+          for (const c of candidates) {
+            await invoke("dismiss_discovered_provider", { fingerprint: c.fingerprint }).catch(() => {});
+          }
+          discoveryReport = {
+            ...discoveryReport,
+            candidates: [],
+            dismissed_count: (discoveryReport.dismissed_count || 0) + candidates.length,
+          };
+          discoveryNoticeText = "";
+          renderProviderDiscoveryPanel();
+        };
+
+        headActions.append(importBtn, ignoreAllBtn);
+        head.append(headLeft, headActions);
+        panel.appendChild(head);
+
+        const list = document.createElement("div");
+        list.className = "discovery-list";
+
+        const rowControls = [];
+        for (const cand of candidates) {
+          const row = document.createElement("div");
+          row.className = "discovery-row";
+
+          const main = document.createElement("div");
+          main.className = "discovery-row-main";
+
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = !cand.requires_api_key;
+          main.appendChild(cb);
+
+          const info = document.createElement("div");
+          info.className = "discovery-row-info";
+
+          const rowTitle = document.createElement("div");
+          rowTitle.className = "discovery-row-title";
+          const nameSpan = document.createElement("span");
+          nameSpan.textContent = cand.name;
+          rowTitle.appendChild(nameSpan);
+
+          const kindBadge = document.createElement("span");
+          kindBadge.className = "cat-badge third_party";
+          kindBadge.textContent = DISCOVERY_KIND_LABEL[cand.kind] || cand.kind;
+          rowTitle.appendChild(kindBadge);
+
+          if (cand.protocol && PROTOCOL_LABEL[cand.protocol]) {
+            const protoBadge = document.createElement("span");
+            protoBadge.className = "cat-badge official";
+            protoBadge.textContent = PROTOCOL_LABEL[cand.protocol];
+            rowTitle.appendChild(protoBadge);
+          }
+          if (cand.dismissed) {
+            const dBadge = document.createElement("span");
+            dBadge.className = "cat-badge";
+            dBadge.textContent = "此前已忽略";
+            rowTitle.appendChild(dBadge);
+          }
+          info.appendChild(rowTitle);
+
+          const meta = document.createElement("div");
+          meta.className = "discovery-row-meta";
+          const modelCount = (cand.models || []).length;
+          meta.textContent =
+            `${cand.source_label} · ${cand.base_url}` +
+            (cand.model ? ` · 模型 ${cand.model}` : "") +
+            (modelCount > 1 ? ` · 共 ${modelCount} 个模型` : "");
+          info.appendChild(meta);
+
+          let keyInput = null;
+          if (cand.requires_api_key) {
+            const keyRow = document.createElement("div");
+            keyRow.className = "discovery-key-row";
+            keyInput = document.createElement("input");
+            keyInput.type = "password";
+            keyInput.className = "inp";
+            keyInput.placeholder = "该服务需要 API Key，填写后自动勾选导入";
+            keyInput.oninput = () => {
+              cb.checked = keyInput.value.trim().length > 0;
+            };
+            keyRow.appendChild(keyInput);
+            info.appendChild(keyRow);
+          }
+
+          main.appendChild(info);
+          row.appendChild(main);
+
+          const dismissBtn = document.createElement("button");
+          dismissBtn.type = "button";
+          dismissBtn.className = "btn quiet";
+          dismissBtn.style.padding = "4px 9px";
+          dismissBtn.style.fontSize = "12px";
+          dismissBtn.textContent = "忽略";
+          dismissBtn.onclick = async () => {
+            await invoke("dismiss_discovered_provider", { fingerprint: cand.fingerprint }).catch(() => {});
+            discoveryReport = {
+              ...discoveryReport,
+              candidates: discoveryReport.candidates.filter((c) => c.fingerprint !== cand.fingerprint),
+              dismissed_count: (discoveryReport.dismissed_count || 0) + (cand.dismissed ? 0 : 1),
+            };
+            renderProviderDiscoveryPanel();
+          };
+          row.appendChild(dismissBtn);
+
+          list.appendChild(row);
+          rowControls.push({ cand, cb, keyInput });
+        }
+
+        importBtn.onclick = async () => {
+          const inputs = [];
+          for (const { cand, cb, keyInput } of rowControls) {
+            if (!cb.checked) continue;
+            const key = keyInput ? keyInput.value.trim() : (cand.api_key || "");
+            if (cand.requires_api_key && !key) {
+              alert(`请先为「${cand.name}」填写 API Key，或取消勾选。`);
+              return;
+            }
+            inputs.push({
+              name: cand.name,
+              base_url: cand.base_url,
+              api_key: key,
+              model: cand.model || (cand.models && cand.models[0]) || "",
+              category: cand.category || "custom",
+              website_url: cand.website_url || "",
+              notes: cand.notes || "",
+              protocol: cand.protocol || "openai_chat",
+              proxy_url: "",
+              haiku_model: cand.haiku_model || null,
+              sonnet_model: cand.sonnet_model || null,
+              opus_model: cand.opus_model || null,
+              models: cand.models || [],
+              model_meta: cand.model_meta || {},
+              auto_sync_models: true,
+            });
+          }
+          if (inputs.length === 0) {
+            alert("请先勾选至少一个要导入的供应商。");
+            return;
+          }
+          importBtn.disabled = true;
+          importBtn.textContent = "导入中…";
+          try {
+            const imported = await invoke("import_discovered_providers", { inputs });
+            const importedUrls = new Set(inputs.map((i) => i.base_url));
+            discoveryReport = {
+              ...discoveryReport,
+              candidates: discoveryReport.candidates.filter((c) => !importedUrls.has(c.base_url)),
+            };
+            discoveryNoticeMuted = false;
+            discoveryNoticeText = imported.length
+              ? `已成功导入 ${imported.length} 个供应商：${imported.map((p) => p.name).join("、")}`
+              : "所选供应商已在列表中，无需重复导入。";
+            renderProviderDiscoveryPanel();
+            await refreshAllProviderConsumers();
+          } catch (err) {
+            alert(`导入失败: ${err}`);
+          } finally {
+            importBtn.disabled = false;
+            importBtn.textContent = "导入选中";
+          }
+        };
+
+        panel.appendChild(list);
+        container.appendChild(panel);
+      }
+
+      async function runProviderDiscovery({
+        autoImport = true,
+        includeDismissed = false,
+        silent = false,
+      } = {}) {
+        if (discoveryBusy) return;
+        discoveryBusy = true;
+        discoveryHasRun = true;
+        const btn = document.getElementById("discover-providers-btn");
+        if (btn && !silent) {
+          btn.disabled = true;
+          const label = btn.querySelector("span");
+          if (label) label.textContent = "扫描中…";
+        }
+        try {
+          const report = await invoke("discover_providers", {
+            autoImport,
+            includeDismissed,
+          });
+          discoveryReport = report || { auto_imported: [], candidates: [], dismissed_count: 0 };
+          const autoCount = (discoveryReport.auto_imported || []).length;
+          const candCount = (discoveryReport.candidates || []).length;
+          if (autoCount > 0) {
+            discoveryNoticeMuted = false;
+            discoveryNoticeText = `已自动发现并导入 ${autoCount} 个本机兼容代理：${discoveryReport.auto_imported.map((p) => p.name).join("、")}`;
+            await refreshAllProviderConsumers();
+          } else if (!silent && candCount === 0) {
+            discoveryNoticeMuted = true;
+            discoveryNoticeText =
+              discoveryReport.dismissed_count > 0
+                ? `未发现新的供应商（另有 ${discoveryReport.dismissed_count} 个此前已忽略的来源）。`
+                : "未发现新的本机代理或外部工具配置。";
+          } else if (candCount > 0 && !autoCount && !silent) {
+            discoveryNoticeText = "";
+          }
+          renderProviderDiscoveryPanel();
+        } catch (err) {
+          if (!silent) {
+            discoveryNoticeMuted = true;
+            discoveryNoticeText = `自动发现失败: ${err}`;
+            renderProviderDiscoveryPanel();
+          }
+        } finally {
+          discoveryBusy = false;
+          if (btn && !silent) {
+            btn.disabled = false;
+            const label = btn.querySelector("span");
+            if (label) label.textContent = "自动发现";
+          }
+        }
+      }
+
+      const discoverProvidersBtn = document.getElementById("discover-providers-btn");
+      if (discoverProvidersBtn) {
+        discoverProvidersBtn.onclick = () =>
+          runProviderDiscovery({ autoImport: true, includeDismissed: false, silent: false });
+      }
+      listen("providers-discovered", async (event) => {
+        const report = event.payload;
+        if (!report) return;
+        discoveryHasRun = true;
+        discoveryReport = report;
+        const autoCount = (report.auto_imported || []).length;
+        if (autoCount > 0) {
+          discoveryNoticeMuted = false;
+          discoveryNoticeText = `已自动发现并导入 ${autoCount} 个本机兼容代理：${report.auto_imported.map((p) => p.name).join("、")}`;
+          await refreshAllProviderConsumers();
+        }
+        renderProviderDiscoveryPanel();
+      });
 
       function renderProviderStatus(providers, active) {
         const box = document.getElementById("provider-status");

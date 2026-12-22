@@ -32,8 +32,25 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::net::TcpListener;
 
+/// Response header attached to every response from WireLoom's own local proxy
+/// so provider auto-discovery never mistakes WireLoom for an external upstream
+/// proxy and creates a loopback routing loop.
+pub const WIRELOOM_PROXY_HEADER: &str = "x-wireloom-proxy";
+
 /// Label used in the request log when a tool has no provider configured.
 const NO_PROVIDER_LABEL: &str = "<none>";
+
+async fn attach_wireloom_header(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let mut resp = next.run(req).await;
+    resp.headers_mut().insert(
+        axum::http::header::HeaderName::from_static(WIRELOOM_PROXY_HEADER),
+        axum::http::header::HeaderValue::from_static("1"),
+    );
+    resp
+}
 
 /// Per-request bookkeeping for the request log.
 ///
@@ -300,7 +317,8 @@ pub async fn run_proxy() -> anyhow::Result<ProxyHandle> {
         )
         .route("/agy/v1/models", get(handle_agy_models))
         .route("/agy/v1beta/models", get(handle_agy_models))
-        .with_state(state);
+        .with_state(state)
+        .layer(axum::middleware::from_fn(attach_wireloom_header));
 
     let port_file = crate::home_dir()?.join(PROXY_PORT_FILE_NAME);
     let preferred = std::fs::read_to_string(&port_file)

@@ -2,7 +2,7 @@ mod commands;
 mod state;
 
 use state::AppState;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 pub fn run() {
     tauri::Builder::default()
@@ -70,6 +70,10 @@ pub fn run() {
             commands::fetch_provider_models_catalog,
             commands::sync_provider_models,
             commands::sync_all_provider_models,
+            commands::discover_providers,
+            commands::import_discovered_providers,
+            commands::dismiss_discovered_provider,
+            commands::clear_dismissed_discovery,
             commands::open_external,
             commands::activate_provider,
             commands::set_cli_tool_model,
@@ -110,7 +114,20 @@ pub fn run() {
                 // Desktop config already managed by Agent Hub so it points at the new
                 // port; untouched or externally modified profiles are left alone.
                 match state.restart_proxy().await {
-                    Ok(port) => commands::sync_active_cli_proxy_port(port),
+                    Ok(port) => {
+                        commands::sync_active_cli_proxy_port(port);
+                        // Run hybrid auto-discovery in the background so auth-free local
+                        // proxies (CodeMaker Hub, Ollama, LM Studio, etc.) and `providers.d`
+                        // drop-ins are imported automatically on any fresh device.
+                        let _guard = state.lock_provider_sync().await;
+                        if let Ok(report) =
+                            agent_hub_core::proxy::discover_providers(Some(port), true).await
+                        {
+                            if !report.auto_imported.is_empty() || !report.candidates.is_empty() {
+                                let _ = handle.emit("providers-discovered", &report);
+                            }
+                        }
+                    }
                     Err(err) => eprintln!("failed to start local proxy: {err}"),
                 }
             });

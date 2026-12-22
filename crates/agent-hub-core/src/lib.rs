@@ -42,3 +42,12 @@ pub fn skills_dir() -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
 }
+
+/// Drop-in directory where external tools or scripts can declare upstream
+/// providers as standalone `*.json` files without editing `providers.json`:
+/// `~/.agent-hub/providers.d/`.
+pub fn providers_dropin_dir() -> anyhow::Result<PathBuf> {
+    let dir = home_dir()?.join("providers.d");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}

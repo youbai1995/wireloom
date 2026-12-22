@@ -600,6 +600,97 @@ pub async fn sync_all_provider_models(
     Ok(results)
 }
 
+/// Runs the three-layer provider discovery pipeline (local TCP LISTEN port
+/// probing + existing CLI/GUI tool configs & env vars + `providers.d/*.json`).
+/// In hybrid mode (`auto_import = true`), auth-free live local proxies and
+/// valid `providers.d` declarations are automatically imported into
+/// `providers.json`, while remaining sources are returned for one-click import.
+#[tauri::command]
+pub async fn discover_providers(
+    state: State<'_, AppState>,
+    auto_import: Option<bool>,
+    include_dismissed: Option<bool>,
+) -> Result<proxy::DiscoveryReport, String> {
+    let self_port = state.proxy_port().await;
+    let _guard = state.lock_provider_sync().await;
+    proxy::discover_providers_with_options(proxy::DiscoveryOptions {
+        self_proxy_port: self_port,
+        auto_import: auto_import.unwrap_or(true),
+        include_dismissed: include_dismissed.unwrap_or(false),
+        ..Default::default()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Imports user-selected discovered providers into `providers.json` and
+/// performs a best-effort `/models` fetch for any entry that didn't already
+/// include a model list (e.g. configs imported from Claude Code / Codex /
+/// CC Switch, or local proxies where the user just supplied an API key).
+#[tauri::command]
+pub async fn import_discovered_providers(
+    state: State<'_, AppState>,
+    mut inputs: Vec<proxy::ProviderInput>,
+) -> Result<Vec<ProviderProfile>, String> {
+    if inputs.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Best-effort live model catalog enrichment for entries without models.
+    let mut set = tokio::task::JoinSet::new();
+    for (idx, input) in inputs.iter().enumerate() {
+        if !input.models.is_empty() || input.base_url.trim().is_empty() {
+            continue;
+        }
+        let base_url = input.base_url.clone();
+        let api_key = input.api_key.clone();
+        let protocol = proxy::ProviderProtocol::parse(&input.protocol);
+        let proxy_url = (!input.proxy_url.trim().is_empty()).then(|| input.proxy_url.clone());
+        set.spawn(async move {
+            let fetched = tokio::time::timeout(
+                std::time::Duration::from_secs(4),
+                proxy::fetch_models_catalog_with_options(
+                    &base_url,
+                    &api_key,
+                    protocol,
+                    proxy_url.as_deref(),
+                ),
+            )
+            .await;
+            (idx, fetched)
+        });
+    }
+
+    while let Some(joined) = set.join_next().await {
+        if let Ok((idx, Ok(Ok(catalog)))) = joined {
+            if let Some(input) = inputs.get_mut(idx) {
+                for item in catalog {
+                    if !item.meta.is_empty() {
+                        input.model_meta.insert(item.id.clone(), item.meta);
+                    }
+                    input.models.push(item.id);
+                }
+                if input.model.trim().is_empty() {
+                    input.model = input.models.first().cloned().unwrap_or_default();
+                }
+            }
+        }
+    }
+
+    let _guard = state.lock_provider_sync().await;
+    proxy::import_discovered_providers(inputs).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dismiss_discovered_provider(fingerprint: String) -> Result<(), String> {
+    proxy::dismiss_discovered_source(&fingerprint).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn clear_dismissed_discovery() -> Result<usize, String> {
+    proxy::clear_dismissed_discovery().map_err(|e| e.to_string())
+}
+
 fn allowed_external_url(url: &str) -> bool {
     if url.contains(|c: char| c.is_control() || c == '"' || c == '\'') {
         return false;

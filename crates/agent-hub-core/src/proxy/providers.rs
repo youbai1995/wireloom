@@ -636,6 +636,195 @@ struct ProvidersFile {
     providers: Vec<ProviderProfile>,
     #[serde(default)]
     active: ActiveSelection,
+    /// Normalized `base_url` fingerprints of auto-discovered sources the user
+    /// explicitly dismissed or deleted, so startup discovery never silently
+    /// re-adds them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dismissed_discovery: Vec<String>,
+}
+
+/// Canonical deduplication key for a provider `base_url`.
+///
+/// Unifies `localhost` / `[::1]` / `0.0.0.0` to `127.0.0.1`, lowercases scheme
+/// and host, trims trailing slashes, and collapses a bare `/v1` suffix so
+/// `http://localhost:11434` and `http://127.0.0.1:11434/v1/` resolve to the
+/// same fingerprint.
+pub fn normalize_base_url_key(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return trimmed.to_ascii_lowercase();
+    };
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    let host_raw = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let host = match host_raw.as_str() {
+        "localhost" | "::1" | "[::1]" | "0.0.0.0" => "127.0.0.1",
+        other => other,
+    };
+    let port_part = match (scheme.as_str(), parsed.port()) {
+        ("http", Some(80)) | ("https", Some(443)) | (_, None) => String::new(),
+        (_, Some(p)) => format!(":{p}"),
+    };
+    let mut path = parsed.path().trim_end_matches('/').to_string();
+    if path.eq_ignore_ascii_case("/v1") {
+        path.clear();
+    }
+    format!("{scheme}://{host}{port_part}{path}")
+}
+
+/// Returns `true` when `raw` points at a local loopback interface.
+pub fn is_loopback_url(raw: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    matches!(
+        parsed.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
+        Some("127.0.0.1" | "localhost" | "::1" | "[::1]" | "0.0.0.0")
+    )
+}
+
+pub(crate) fn existing_provider_fingerprints_in(dir: &Path) -> anyhow::Result<HashSet<String>> {
+    let file = load_file_in(dir)?;
+    Ok(file
+        .providers
+        .iter()
+        .map(|p| normalize_base_url_key(&p.base_url))
+        .filter(|k| !k.is_empty())
+        .collect())
+}
+
+pub(crate) fn dismissed_discovery_set_in(dir: &Path) -> anyhow::Result<HashSet<String>> {
+    let file = load_file_in(dir)?;
+    Ok(file.dismissed_discovery.into_iter().collect())
+}
+
+pub fn dismiss_discovered_source(fingerprint: &str) -> anyhow::Result<()> {
+    dismiss_discovered_source_in(&crate::home_dir()?, fingerprint)
+}
+
+pub(crate) fn dismiss_discovered_source_in(dir: &Path, fingerprint: &str) -> anyhow::Result<()> {
+    let key = normalize_base_url_key(fingerprint);
+    if key.is_empty() {
+        return Ok(());
+    }
+    let mut file = load_file_in(dir)?;
+    if !file.dismissed_discovery.iter().any(|existing| existing == &key) {
+        file.dismissed_discovery.push(key);
+        save_file_in(dir, &file)?;
+    }
+    Ok(())
+}
+
+pub fn clear_dismissed_discovery() -> anyhow::Result<usize> {
+    clear_dismissed_discovery_in(&crate::home_dir()?, None)
+}
+
+pub(crate) fn clear_dismissed_discovery_in(
+    dir: &Path,
+    only_fingerprint: Option<&str>,
+) -> anyhow::Result<usize> {
+    let mut file = load_file_in(dir)?;
+    let before = file.dismissed_discovery.len();
+    match only_fingerprint {
+        Some(fp) => {
+            let key = normalize_base_url_key(fp);
+            file.dismissed_discovery.retain(|x| x != &key);
+        }
+        None => file.dismissed_discovery.clear(),
+    }
+    let removed = before.saturating_sub(file.dismissed_discovery.len());
+    if removed > 0 {
+        save_file_in(dir, &file)?;
+    }
+    Ok(removed)
+}
+
+/// Atomically imports one or more discovered providers, skipping any whose
+/// normalized `base_url` already exists in `providers.json`, and removing
+/// imported fingerprints from `dismissed_discovery`.
+pub fn import_discovered_providers(
+    inputs: Vec<ProviderInput>,
+) -> anyhow::Result<Vec<ProviderProfile>> {
+    import_discovered_providers_in(&crate::home_dir()?, inputs)
+}
+
+pub(crate) fn import_discovered_providers_in(
+    dir: &Path,
+    inputs: Vec<ProviderInput>,
+) -> anyhow::Result<Vec<ProviderProfile>> {
+    if inputs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut file = load_file_in(dir)?;
+    let mut existing: HashSet<String> = file
+        .providers
+        .iter()
+        .map(|p| normalize_base_url_key(&p.base_url))
+        .filter(|k| !k.is_empty())
+        .collect();
+    let mut created = Vec::new();
+
+    for input in inputs {
+        let base_url = input.base_url.trim().to_string();
+        let key = normalize_base_url_key(&base_url);
+        if key.is_empty() || !existing.insert(key.clone()) {
+            continue;
+        }
+        let proxy_url = normalize_proxy_url(&input.proxy_url)?;
+        let haiku_model = normalize_model(input.haiku_model);
+        let sonnet_model = normalize_model(input.sonnet_model);
+        let opus_model = normalize_model(input.opus_model);
+        let models = normalize_models(input.models);
+        let main_model = if input.model.trim().is_empty() {
+            models.first().cloned().unwrap_or_default()
+        } else {
+            input.model.trim().to_string()
+        };
+        let model_meta = normalize_model_meta(
+            input.model_meta,
+            &main_model,
+            &haiku_model,
+            &sonnet_model,
+            &opus_model,
+            &models,
+        );
+        let profile = ProviderProfile {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            name: if input.name.trim().is_empty() {
+                base_url.clone()
+            } else {
+                input.name.trim().to_string()
+            },
+            base_url,
+            api_key: if input.api_key.trim().is_empty() {
+                "local-managed".to_string()
+            } else {
+                input.api_key.trim().to_string()
+            },
+            model: main_model,
+            haiku_model,
+            sonnet_model,
+            opus_model,
+            models,
+            model_meta,
+            auto_sync_models: input.auto_sync_models.unwrap_or(true),
+            category: input.category,
+            website_url: input.website_url,
+            notes: input.notes,
+            protocol: normalize_protocol(&input.protocol),
+            proxy_url,
+        };
+        file.dismissed_discovery.retain(|x| x != &key);
+        file.providers.push(profile.clone());
+        created.push(profile);
+    }
+
+    if !created.is_empty() {
+        save_file_in(dir, &file)?;
+    }
+    Ok(created)
 }
 
 fn providers_file_path_in(dir: &Path) -> PathBuf {
@@ -1742,6 +1931,10 @@ fn add_provider_in(dir: &Path, input: ProviderInput) -> anyhow::Result<ProviderP
         protocol: normalize_protocol(&input.protocol),
         proxy_url,
     };
+    let fp = normalize_base_url_key(&profile.base_url);
+    if !fp.is_empty() {
+        file.dismissed_discovery.retain(|x| x != &fp);
+    }
     file.providers.push(profile.clone());
     save_file_in(dir, &file)?;
     Ok(profile)
@@ -1942,10 +2135,21 @@ fn delete_provider_in(dir: &Path, id: &str) -> anyhow::Result<()> {
     {
         anyhow::bail!("cannot delete a provider that is currently active for a tool; switch away from it first");
     }
+    let removed_base_url = file
+        .providers
+        .iter()
+        .find(|p| p.id == id)
+        .map(|p| p.base_url.clone());
     let before = file.providers.len();
     file.providers.retain(|p| p.id != id);
     if file.providers.len() == before {
         anyhow::bail!("provider not found: {id}");
+    }
+    if let Some(url) = removed_base_url {
+        let fp = normalize_base_url_key(&url);
+        if !fp.is_empty() && !file.dismissed_discovery.iter().any(|x| x == &fp) {
+            file.dismissed_discovery.push(fp);
+        }
     }
     if file.active.claude_code.as_deref() == Some(id) {
         file.active.claude_code = None;

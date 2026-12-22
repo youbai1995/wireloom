@@ -14,7 +14,7 @@ pub use antigravity_desktop::{
 pub use claude_desktop::{
     launch as launch_claude_desktop, unsupported_reason as claude_desktop_unsupported_reason,
 };
-pub use codex_desktop::launch as launch_codex_desktop;
+pub use codex_desktop::{launch as launch_codex_desktop, restart as restart_codex_desktop};
 pub use common_apps::{
     launch_common_desktop_app, list_common_desktop_apps, CommonDesktopAppStatus,
 };

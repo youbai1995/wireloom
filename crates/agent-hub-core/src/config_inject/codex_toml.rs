@@ -1,11 +1,13 @@
 use super::{backup_before_edit, ProviderConfig};
 use crate::desktop_apps::claude_desktop_models::strip_one_m;
 use serde_json::{json, Map, Value};
-use std::path::Path;
-use toml_edit::{value, DocumentMut, InlineTable, Item, Table, Value as TomlValue};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use toml_edit::{value, Array, DocumentMut, InlineTable, Item, Table, Value as TomlValue};
 
 const PROVIDER_KEY: &str = "agent-hub";
 pub const CATALOG_FILE_NAME: &str = "agent-hub-models.json";
+const RETAG_MANIFEST_FILE_NAME: &str = ".agent-hub-retagged-threads.json";
 
 /// Official Codex base instructions (`openai/codex` `models-manager/prompt.md`,
 /// Apache-2.0). Codex's `model_catalog_json` loader rejects any entry that
@@ -19,10 +21,11 @@ fn is_deepseek_slug(slug: &str) -> bool {
 }
 
 /// Checks whether `~/.codex/auth.json` holds a ChatGPT account sign-in.
-/// When signed in, Magpie sets `requires_openai_auth = true` on the provider
-/// table so the Codex desktop app (`ChatGPT.exe` / `Codex.app`) keeps its
-/// ChatGPT account identity, cloud chats, and projects while still sending
-/// `experimental_bearer_token` to the local gateway (`codex.go` lines 603–640).
+/// Used only when the user opts into `codex_keep_chatgpt_auth = true`
+/// (matching Magpie's `magpie API` mode). By default WireLoom uses pure
+/// gateway mode (`requires_openai_auth = false`, matching Magpie's
+/// `Always magpie`) so Codex Desktop doesn't stay trapped on the user's
+/// personal ChatGPT account / cloud model picker.
 fn codex_chatgpt_signed_in(codex_dir: &Path) -> Option<bool> {
     let auth_path = codex_dir.join("auth.json");
     if !auth_path.exists() {
@@ -53,15 +56,30 @@ pub fn codex_model_catalog(
     main_model: &str,
     provider_name: Option<&str>,
 ) -> Value {
-    let mut all_raw: Vec<String> = Vec::new();
-    if !main_model.trim().is_empty() {
-        all_raw.push(main_model.trim().to_string());
-    }
-    for m in models {
-        let trimmed = m.trim();
-        if !trimmed.is_empty() && !all_raw.iter().any(|existing| existing == trimmed) {
-            all_raw.push(trimmed.to_string());
+    // Track per-slug 1M flag across both `main_model` and `models` so even if
+    // `main_model` had `[1m]` stripped earlier while `models` carries `{id}[1m]`
+    // (or vice versa), the catalog entry preserves the full 1M context window.
+    let mut ordered_slugs: Vec<String> = Vec::new();
+    let mut one_m_by_slug: std::collections::HashMap<String, bool> =
+        std::collections::HashMap::new();
+
+    let mut push_raw = |raw: &str| {
+        let (bare, is_1m) = strip_one_m(raw);
+        let slug = bare.trim();
+        if slug.is_empty() {
+            return;
         }
+        if let Some(flag) = one_m_by_slug.get_mut(slug) {
+            *flag |= is_1m;
+        } else {
+            ordered_slugs.push(slug.to_string());
+            one_m_by_slug.insert(slug.to_string(), is_1m);
+        }
+    };
+
+    push_raw(main_model);
+    for m in models {
+        push_raw(m);
     }
 
     let via_label = provider_name
@@ -70,14 +88,9 @@ pub fn codex_model_catalog(
         .unwrap_or("WireLoom");
 
     let mut entries: Vec<Value> = Vec::new();
-    let mut seen_slugs = std::collections::HashSet::new();
 
-    for (idx, raw) in all_raw.iter().enumerate() {
-        let (slug, is_1m) = strip_one_m(raw);
-        let slug = slug.trim();
-        if slug.is_empty() || !seen_slugs.insert(slug.to_string()) {
-            continue;
-        }
+    for (idx, slug) in ordered_slugs.iter().enumerate() {
+        let is_1m = one_m_by_slug.get(slug).copied().unwrap_or(false);
         let is_ds = is_deepseek_slug(slug);
         let context_window = if is_1m { 1_000_000 } else { 200_000 };
         let auto_compact = if is_1m { 272_000 } else { 180_000 };
@@ -104,9 +117,14 @@ pub fn codex_model_catalog(
                 {
                     "effort": "xhigh",
                     "description": "Extra-high reasoning effort"
+                },
+                {
+                    "effort": "max",
+                    "description": "Maximum reasoning depth for the hardest tasks"
                 }
             ],
             "shell_type": if is_ds { "shell_command" } else { "unified_exec" },
+            "tool_mode": "code_mode_only",
             "visibility": "list",
             "supported_in_api": true,
             "priority": idx + 1,
@@ -120,8 +138,11 @@ pub fn codex_model_catalog(
             "experimental_supported_tools": [],
             "input_modalities": ["text", "image"],
             "context_window": context_window,
+            "max_context_window": context_window,
             "auto_compact_token_limit": auto_compact,
             "service_tiers": [],
+            "multi_agent_version": "v2",
+            "supports_image_detail_original": true,
             "supports_search_tool": true,
             "supports_parallel_tool_calls": true,
             "supports_reasoning_summaries": true
@@ -130,8 +151,6 @@ pub fn codex_model_catalog(
         if is_ds {
             if let Some(obj) = entry.as_object_mut() {
                 obj.insert("default_reasoning_summary".into(), json!("none"));
-                obj.insert("multi_agent_version".into(), json!("v2"));
-                obj.insert("supports_image_detail_original".into(), json!(true));
             }
         }
 
@@ -150,6 +169,7 @@ const OWNED_CATALOG_KEYS: &[&str] = &[
     "default_reasoning_level",
     "supported_reasoning_levels",
     "shell_type",
+    "tool_mode",
     "visibility",
     "supported_in_api",
     "priority",
@@ -166,6 +186,7 @@ const OWNED_CATALOG_KEYS: &[&str] = &[
     "supports_search_tool",
     "supports_parallel_tool_calls",
     "supports_reasoning_summaries",
+    "supports_image_detail_original",
     "multi_agent_version",
     "multi_agent_reasoning_effort",
     "auto_review_model_override",
@@ -188,7 +209,11 @@ fn merge_kept_catalog_fields(existing_raw: &str, mut fresh: Value) -> Value {
         let Some(obj) = old_entry.as_object() else {
             continue;
         };
-        let Some(slug) = obj.get("slug").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        let Some(slug) = obj
+            .get("slug")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
         for (k, v) in obj {
@@ -246,10 +271,214 @@ fn is_our_catalog_ref(val: &str, codex_dir: &Path) -> bool {
     Path::new(trimmed) == expected
 }
 
+fn is_loopback_proxy_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://127.0.0.1:") || lower.starts_with("http://localhost:")
+}
+
+/// Ensures `[desktop] enabled-reasoning-efforts` exposes all catalog reasoning
+/// levels (including `max`) when `[desktop]` is present, matching Magpie's
+/// `codexEnableEfforts`.
+fn ensure_desktop_reasoning_efforts(doc: &mut DocumentMut) {
+    let Some(desktop) = doc.get_mut("desktop").and_then(|item| item.as_table_mut()) else {
+        return;
+    };
+    let required = ["low", "medium", "high", "xhigh", "max"];
+    let mut existing: Vec<String> = Vec::new();
+    if let Some(item) = desktop.get("enabled-reasoning-efforts") {
+        let Some(arr) = item.as_array() else {
+            return;
+        };
+        for elem in arr.iter() {
+            if let Some(s) = elem.as_str() {
+                existing.push(s.to_string());
+            } else {
+                return;
+            }
+        }
+    }
+    let mut changed = existing.is_empty();
+    for level in required {
+        if !existing.iter().any(|e| e == level) {
+            existing.push(level.to_string());
+            changed = true;
+        }
+    }
+    if !changed {
+        return;
+    }
+    let mut arr = Array::new();
+    for level in existing {
+        arr.push(level);
+    }
+    desktop["enabled-reasoning-efforts"] = value(arr);
+}
+
+/// Locates Codex's latest `state_<n>.sqlite` database in `codex_dir`
+/// (e.g. `state_5.sqlite`), returning the highest-numbered one.
+fn find_codex_state_db(codex_dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(codex_dir).ok()?;
+    let mut best: Option<(u32, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(num_str) = name
+            .strip_prefix("state_")
+            .and_then(|rest| rest.strip_suffix(".sqlite"))
+        else {
+            continue;
+        };
+        let Ok(num) = num_str.parse::<u32>() else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(prev, _)| num > *prev) {
+            best = Some((num, path));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn collect_profile_providers(doc: &DocumentMut) -> HashSet<String> {
+    let mut out = HashSet::new();
+    if let Some(profiles) = doc.get("profiles").and_then(|p| p.as_table_like()) {
+        for (_, item) in profiles.iter() {
+            if let Some(prov) = item
+                .as_table_like()
+                .and_then(|t| t.get("model_provider"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                out.insert(prov.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Retags existing threads in Codex's `state_*.sqlite` onto `agent-hub` while
+/// WireLoom is the active provider (matching Magpie's `bringOver` /
+/// `RetagPagedCodexThreads`). Codex 0.166+ refuses to resume or switch models
+/// on a thread whose recorded `model_provider` differs from `config.toml`'s
+/// active `model_provider`, so without retagging, every prior `openai` / relay
+/// conversation is locked out and forces the user to open a new session.
+///
+/// Original per-thread providers are saved in `.agent-hub-retagged-threads.json`
+/// so `bring_back_codex_threads` restores them cleanly on disconnect.
+fn bring_over_codex_threads(codex_dir: &Path, profile_providers: &HashSet<String>) {
+    let Some(db_path) = find_codex_state_db(codex_dir) else {
+        return;
+    };
+    let Ok(mut conn) = rusqlite::Connection::open(&db_path) else {
+        return;
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(3000));
+
+    let rows: Vec<(String, String)> = {
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, model_provider FROM threads WHERE model_provider IS NOT NULL AND model_provider != ?1",
+        ) else {
+            return;
+        };
+        let Ok(iter) = stmt.query_map([PROVIDER_KEY], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) else {
+            return;
+        };
+        iter.filter_map(Result::ok)
+            .filter(|(_, prov)| !prov.is_empty() && !profile_providers.contains(prov))
+            .collect()
+    };
+
+    if rows.is_empty() {
+        return;
+    }
+
+    let manifest_path = codex_dir.join(RETAG_MANIFEST_FILE_NAME);
+    let mut manifest: BTreeMap<String, String> = std::fs::read_to_string(&manifest_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+
+    let Ok(tx) = conn.transaction() else {
+        return;
+    };
+    let mut updated = 0usize;
+    for (id, orig_provider) in &rows {
+        if tx
+            .execute(
+                "UPDATE threads SET model_provider = ?1 WHERE id = ?2 AND model_provider = ?3",
+                rusqlite::params![PROVIDER_KEY, id, orig_provider],
+            )
+            .is_ok_and(|n| n > 0)
+        {
+            manifest
+                .entry(id.clone())
+                .or_insert_with(|| orig_provider.clone());
+            updated += 1;
+        }
+    }
+    if updated > 0 && tx.commit().is_ok() {
+        if let Ok(bytes) = serde_json::to_vec_pretty(&manifest) {
+            let _ = std::fs::write(&manifest_path, bytes);
+        }
+    }
+}
+
+/// Restores threads retagged by `bring_over_codex_threads` back to their
+/// original provider when WireLoom is disconnected, and moves any threads
+/// created while on `agent-hub` onto `"openai"` so Codex Desktop keeps listing
+/// and resuming them after returning to official login (matching Magpie's
+/// `bringBack`).
+fn bring_back_codex_threads(codex_dir: &Path) {
+    let manifest_path = codex_dir.join(RETAG_MANIFEST_FILE_NAME);
+    let Some(db_path) = find_codex_state_db(codex_dir) else {
+        let _ = std::fs::remove_file(&manifest_path);
+        return;
+    };
+    let Ok(mut conn) = rusqlite::Connection::open(&db_path) else {
+        return;
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(3000));
+
+    let manifest: BTreeMap<String, String> = std::fs::read_to_string(&manifest_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+
+    let Ok(tx) = conn.transaction() else {
+        return;
+    };
+    for (id, orig_provider) in &manifest {
+        let target = if orig_provider.trim().is_empty() {
+            "openai"
+        } else {
+            orig_provider.as_str()
+        };
+        let _ = tx.execute(
+            "UPDATE threads SET model_provider = ?1 WHERE id = ?2 AND model_provider = ?3",
+            rusqlite::params![target, id, PROVIDER_KEY],
+        );
+    }
+    let _ = tx.execute(
+        "UPDATE threads SET model_provider = 'openai' WHERE model_provider = ?1",
+        rusqlite::params![PROVIDER_KEY],
+    );
+    if tx.commit().is_ok() {
+        let _ = std::fs::remove_file(&manifest_path);
+    }
+}
+
 /// Merges an `[model_providers.agent-hub]` table into `~/.codex/config.toml`
 /// pointing at the local proxy's OpenAI Responses API (`/v1/responses`),
-/// writes `~/.codex/agent-hub-models.json` for Codex's model picker, and sets
-/// `agent-hub` as the active provider — matching Magpie's `internal/agent/codex.go`.
+/// writes `~/.codex/agent-hub-models.json` for Codex's model picker, sets
+/// `agent-hub` as the active provider, and retags existing threads in
+/// `state_*.sqlite` so they work immediately without needing a new session.
 pub fn read_codex_gateway_status(config_file: &Path) -> (Option<String>, Option<String>) {
     let Ok(raw) = std::fs::read_to_string(config_file) else {
         return (None, None);
@@ -287,20 +516,15 @@ pub fn inject_codex_config(config_file: &Path, provider: &ProviderConfig) -> any
     };
     let mut doc = raw.parse::<DocumentMut>()?;
     let codex_dir = config_file.parent().unwrap_or_else(|| Path::new("."));
+    let profile_providers = collect_profile_providers(&doc);
 
     // Inspect any existing `[model_providers.agent-hub]` table to preserve
-    // user-owned fields (`requires_openai_auth = false`, `capabilities`, and
-    // extra `http_headers`).
+    // user-owned fields (`capabilities` and extra `http_headers`).
     let existing_provider = doc
         .get("model_providers")
         .and_then(|p| p.as_table_like())
         .and_then(|t| t.get(PROVIDER_KEY))
         .and_then(|item| item.as_table_like());
-
-    let user_forced_no_auth = existing_provider
-        .and_then(|t| t.get("requires_openai_auth"))
-        .and_then(|v| v.as_bool())
-        == Some(false);
 
     let kept_capabilities = existing_provider
         .and_then(|t| t.get("capabilities"))
@@ -326,6 +550,7 @@ pub fn inject_codex_config(config_file: &Path, provider: &ProviderConfig) -> any
 
     let bearer_token = crate::desktop_apps::claude_desktop_config::gateway_token()
         .unwrap_or_else(|_| "agent-hub-managed".to_string());
+    let v1_url = format!("{}/v1", provider.base_url.trim_end_matches('/'));
 
     let providers = doc
         .entry("model_providers")
@@ -335,11 +560,12 @@ pub fn inject_codex_config(config_file: &Path, provider: &ProviderConfig) -> any
 
     let mut provider_table = Table::new();
     provider_table["name"] = value("WireLoom");
-    provider_table["base_url"] = value(format!("{}/v1", provider.base_url.trim_end_matches('/')));
+    provider_table["base_url"] = value(v1_url.clone());
     // Modern Codex requires `wire_api = "responses"` (`wire_api = "chat"` was
     // removed in Codex 0.84+). Our local proxy translates `/v1/responses` to
-    // upstream `/v1/chat/completions`.
+    // upstream `/v1/chat/completions` (or forwards native Responses).
     provider_table["wire_api"] = value("responses");
+    provider_table["supports_websockets"] = value(false);
     provider_table["experimental_bearer_token"] = value(bearer_token);
     provider_table["http_headers"] = Item::Value(TomlValue::InlineTable(http_headers));
 
@@ -347,10 +573,15 @@ pub fn inject_codex_config(config_file: &Path, provider: &ProviderConfig) -> any
         provider_table.insert("capabilities", caps);
     }
 
-    if user_forced_no_auth {
-        provider_table["requires_openai_auth"] = value(false);
-    } else if codex_chatgpt_signed_in(codex_dir) == Some(true) {
+    // Default to pure WireLoom gateway mode (`requires_openai_auth = false`,
+    // matching Magpie's `Always magpie`) so Codex Desktop doesn't stay bound to
+    // the user's personal ChatGPT account / cloud model picker or get blocked
+    // when a Free/personal quota runs out. Only keep ChatGPT account auth when
+    // the user explicitly opts in via `codex_keep_chatgpt_auth`.
+    if provider.codex_keep_chatgpt_auth && codex_chatgpt_signed_in(codex_dir) == Some(true) {
         provider_table["requires_openai_auth"] = value(true);
+    } else {
+        provider_table["requires_openai_auth"] = value(false);
     }
 
     providers.insert(PROVIDER_KEY, Item::Table(provider_table));
@@ -365,12 +596,29 @@ pub fn inject_codex_config(config_file: &Path, provider: &ProviderConfig) -> any
     doc["model_provider"] = value(PROVIDER_KEY);
     doc["model"] = value(effective_main.to_string());
 
+    // Fallback `openai_base_url` (matching Magpie's `codex.go:2157`): if any
+    // built-in OpenAI-routed thread/request still fires, send it through our
+    // local proxy instead of hitting official ChatGPT directly. Never overwrite
+    // a non-loopback user-configured `openai_base_url`.
+    let existing_openai_base = doc
+        .get("openai_base_url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if existing_openai_base.is_none_or(is_loopback_proxy_url) {
+        doc["openai_base_url"] = value(v1_url);
+    }
+
+    ensure_desktop_reasoning_efforts(&mut doc);
+
     if let Some(parent) = config_file.parent() {
         std::fs::create_dir_all(parent)?;
         let catalog_path = parent.join(CATALOG_FILE_NAME);
+        // Pass raw `&provider.model` (before stripping `[1m]`) so a 1M main
+        // model keeps `context_window = 1_000_000` in the catalog.
         let fresh_catalog = codex_model_catalog(
             &provider.models,
-            effective_main,
+            &provider.model,
             provider.provider_name.as_deref(),
         );
         let merged_catalog = if let Ok(existing_raw) = std::fs::read_to_string(&catalog_path) {
@@ -393,20 +641,22 @@ pub fn inject_codex_config(config_file: &Path, provider: &ProviderConfig) -> any
     }
 
     std::fs::write(config_file, doc.to_string())?;
+    bring_over_codex_threads(codex_dir, &profile_providers);
     Ok(())
 }
 
-/// Clears `model_provider`, `model`, and `model_catalog_json` when disconnecting
-/// `agent-hub`, while keeping the `[model_providers.agent-hub]` table itself
-/// (matching Magpie's `codex.go` lines 69–78: threads record the provider they
-/// were started on, and Codex refuses to load `config.toml` or reopen those
-/// threads if the referenced `model_providers.<id>` table is missing).
+/// Clears `model_provider`, `model`, `model_catalog_json`, and loopback
+/// `openai_base_url` when disconnecting `agent-hub`, restores any retagged
+/// Codex threads back to their original providers, and keeps the
+/// `[model_providers.agent-hub]` table itself so any thread referencing it
+/// never causes Codex to reject `config.toml`.
 pub fn remove_codex_config(config_file: &Path) -> anyhow::Result<()> {
     let codex_dir = config_file.parent().unwrap_or_else(|| Path::new("."));
     let catalog_path = codex_dir.join(CATALOG_FILE_NAME);
 
     if !config_file.exists() {
         let _ = std::fs::remove_file(&catalog_path);
+        bring_back_codex_threads(codex_dir);
         return Ok(());
     }
     let raw = std::fs::read_to_string(config_file)?;
@@ -434,6 +684,14 @@ pub fn remove_codex_config(config_file: &Path) -> anyhow::Result<()> {
         doc.remove("model");
     }
 
+    if doc
+        .get("openai_base_url")
+        .and_then(|v| v.as_str())
+        .is_some_and(is_loopback_proxy_url)
+    {
+        doc.remove("openai_base_url");
+    }
+
     let points_to_our_catalog = doc
         .get("model_catalog_json")
         .and_then(|v| v.as_str())
@@ -444,6 +702,9 @@ pub fn remove_codex_config(config_file: &Path) -> anyhow::Result<()> {
     let _ = std::fs::remove_file(&catalog_path);
 
     std::fs::write(config_file, doc.to_string())?;
+    if was_active {
+        bring_back_codex_threads(codex_dir);
+    }
     Ok(())
 }
 
@@ -461,13 +722,16 @@ mod tests {
             opus_model: None,
             models: vec!["deepseek-chat".to_string(), "glm-4.6[1m]".to_string()],
             provider_name: Some("TestProvider".to_string()),
+            codex_keep_chatgpt_auth: false,
         }
     }
 
     #[test]
     fn injects_responses_wire_api_and_writes_model_catalog() {
-        let dir = std::env::temp_dir().join("agent-hub-test-codex-fresh-dir");
-        let _ = fs::remove_dir_all(&dir);
+        let dir = std::env::temp_dir().join(format!(
+            "agent-hub-test-codex-fresh-{}",
+            uuid::Uuid::new_v4()
+        ));
         fs::create_dir_all(&dir).unwrap();
         let tmp = dir.join("config.toml");
 
@@ -480,12 +744,24 @@ mod tests {
         assert_eq!(doc["model_provider"].as_str(), Some(PROVIDER_KEY));
         assert_eq!(doc["model"].as_str(), Some("deepseek-chat"));
         assert_eq!(
+            doc["openai_base_url"].as_str(),
+            Some("http://127.0.0.1:9999/v1")
+        );
+        assert_eq!(
             doc["model_providers"][PROVIDER_KEY]["base_url"].as_str(),
             Some("http://127.0.0.1:9999/v1")
         );
         assert_eq!(
             doc["model_providers"][PROVIDER_KEY]["wire_api"].as_str(),
             Some("responses")
+        );
+        assert_eq!(
+            doc["model_providers"][PROVIDER_KEY]["supports_websockets"].as_bool(),
+            Some(false)
+        );
+        assert_eq!(
+            doc["model_providers"][PROVIDER_KEY]["requires_openai_auth"].as_bool(),
+            Some(false)
         );
         assert_eq!(
             doc["model_providers"][PROVIDER_KEY]["http_headers"]["x-openai-actor-authorization"]
@@ -500,19 +776,162 @@ mod tests {
         assert_eq!(models.len(), 2);
         assert_eq!(models[0]["slug"], "deepseek-chat");
         assert_eq!(models[0]["shell_type"], "shell_command");
+        assert_eq!(models[0]["tool_mode"], "code_mode_only");
         assert_eq!(models[1]["slug"], "glm-4.6");
         assert_eq!(models[1]["context_window"], 1_000_000);
+        assert_eq!(models[1]["max_context_window"], 1_000_000);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preserves_one_m_context_window_for_main_model() {
+        let dir = std::env::temp_dir().join(format!(
+            "agent-hub-test-codex-1m-main-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let tmp = dir.join("config.toml");
+
+        let mut cfg = provider();
+        cfg.model = "gpt-6.3-astra[1m]".to_string();
+        cfg.models = vec!["gpt-6.3-astra[1m]".to_string()];
+
+        inject_codex_config(&tmp, &cfg).unwrap();
+
+        let doc = fs::read_to_string(&tmp)
+            .unwrap()
+            .parse::<DocumentMut>()
+            .unwrap();
+        assert_eq!(doc["model"].as_str(), Some("gpt-6.3-astra"));
+
+        let catalog_raw = fs::read_to_string(dir.join(CATALOG_FILE_NAME)).unwrap();
+        let catalog: Value = serde_json::from_str(&catalog_raw).unwrap();
+        let models = catalog["models"].as_array().unwrap();
+        assert_eq!(models[0]["slug"], "gpt-6.3-astra");
+        assert_eq!(models[0]["context_window"], 1_000_000);
+        assert_eq!(models[0]["max_context_window"], 1_000_000);
+        assert_eq!(models[0]["auto_compact_token_limit"], 272_000);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn defaults_to_pure_gateway_even_when_chatgpt_auth_exists_and_honors_opt_in() {
+        let dir = std::env::temp_dir().join(format!(
+            "agent-hub-test-codex-auth-mode-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("auth.json"),
+            r#"{"tokens":{"access_token":"eyJ.fake.token"}}"#,
+        )
+        .unwrap();
+        let tmp = dir.join("config.toml");
+
+        // Default: pure gateway mode (`requires_openai_auth = false`)
+        inject_codex_config(&tmp, &provider()).unwrap();
+        let doc = fs::read_to_string(&tmp)
+            .unwrap()
+            .parse::<DocumentMut>()
+            .unwrap();
+        assert_eq!(
+            doc["model_providers"][PROVIDER_KEY]["requires_openai_auth"].as_bool(),
+            Some(false)
+        );
+
+        // Opt-in: keep ChatGPT account auth (`requires_openai_auth = true`)
+        let mut opt_in = provider();
+        opt_in.codex_keep_chatgpt_auth = true;
+        inject_codex_config(&tmp, &opt_in).unwrap();
+        let doc = fs::read_to_string(&tmp)
+            .unwrap()
+            .parse::<DocumentMut>()
+            .unwrap();
+        assert_eq!(
+            doc["model_providers"][PROVIDER_KEY]["requires_openai_auth"].as_bool(),
+            Some(true)
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bring_over_and_bring_back_retag_codex_threads_safely() {
+        let dir = std::env::temp_dir().join(format!(
+            "agent-hub-test-codex-threads-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("state_5.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute(
+                "CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT NOT NULL)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO threads (id, model_provider) VALUES ('t-openai', 'openai'), ('t-newapi', 'newapi')",
+                [],
+            )
+            .unwrap();
+        }
+        let tmp = dir.join("config.toml");
+
+        // Connect -> existing threads retagged to `agent-hub`
+        inject_codex_config(&tmp, &provider()).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            let p1: String = conn
+                .query_row("SELECT model_provider FROM threads WHERE id = 't-openai'", [], |r| r.get(0))
+                .unwrap();
+            let p2: String = conn
+                .query_row("SELECT model_provider FROM threads WHERE id = 't-newapi'", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(p1, PROVIDER_KEY);
+            assert_eq!(p2, PROVIDER_KEY);
+
+            // Simulate a brand new thread created while on `agent-hub`
+            conn.execute(
+                "INSERT INTO threads (id, model_provider) VALUES ('t-fresh', ?1)",
+                [PROVIDER_KEY],
+            )
+            .unwrap();
+        }
+
+        // Disconnect -> original providers restored, new thread moved to `openai`
+        remove_codex_config(&tmp).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            let p1: String = conn
+                .query_row("SELECT model_provider FROM threads WHERE id = 't-openai'", [], |r| r.get(0))
+                .unwrap();
+            let p2: String = conn
+                .query_row("SELECT model_provider FROM threads WHERE id = 't-newapi'", [], |r| r.get(0))
+                .unwrap();
+            let p3: String = conn
+                .query_row("SELECT model_provider FROM threads WHERE id = 't-fresh'", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(p1, "openai");
+            assert_eq!(p2, "newapi");
+            assert_eq!(p3, "openai");
+        }
+        assert!(!dir.join(RETAG_MANIFEST_FILE_NAME).exists());
 
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn preserves_unrelated_tables_when_merging() {
-        let dir = std::env::temp_dir().join("agent-hub-test-codex-merge-dir");
-        let _ = fs::remove_dir_all(&dir);
+        let dir = std::env::temp_dir().join(format!(
+            "agent-hub-test-codex-merge-{}",
+            uuid::Uuid::new_v4()
+        ));
         fs::create_dir_all(&dir).unwrap();
         let tmp = dir.join("config.toml");
-        fs::write(&tmp, "some_other_key = \"keep-me\"\n").unwrap();
+        fs::write(&tmp, "some_other_key = \"keep-me\"\n[desktop]\nsansFontSize = 14\n").unwrap();
 
         inject_codex_config(&tmp, &provider()).unwrap();
 
@@ -522,13 +941,16 @@ mod tests {
             .unwrap();
         assert_eq!(doc["some_other_key"].as_str(), Some("keep-me"));
         assert_eq!(doc["model_provider"].as_str(), Some(PROVIDER_KEY));
+        assert!(doc["desktop"]["enabled-reasoning-efforts"].is_array());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn remove_clears_active_selection_and_catalog_but_keeps_provider_table_for_threads() {
-        let dir = std::env::temp_dir().join("agent-hub-test-codex-remove-dir");
-        let _ = fs::remove_dir_all(&dir);
+        let dir = std::env::temp_dir().join(format!(
+            "agent-hub-test-codex-remove-{}",
+            uuid::Uuid::new_v4()
+        ));
         fs::create_dir_all(&dir).unwrap();
         let tmp = dir.join("config.toml");
         fs::write(&tmp, "some_other_key = \"keep-me\"\n").unwrap();
@@ -543,6 +965,7 @@ mod tests {
         assert_eq!(doc["some_other_key"].as_str(), Some("keep-me"));
         assert!(doc.get("model_provider").is_none());
         assert!(doc.get("model").is_none());
+        assert!(doc.get("openai_base_url").is_none());
         assert!(doc.get("model_catalog_json").is_none());
         assert!(!dir.join(CATALOG_FILE_NAME).exists());
         // Provider table stays so past threads started on agent-hub still open
@@ -556,8 +979,10 @@ mod tests {
 
     #[test]
     fn remove_leaves_other_active_provider_untouched() {
-        let dir = std::env::temp_dir().join("agent-hub-test-codex-remove-other-dir");
-        let _ = fs::remove_dir_all(&dir);
+        let dir = std::env::temp_dir().join(format!(
+            "agent-hub-test-codex-remove-other-{}",
+            uuid::Uuid::new_v4()
+        ));
         fs::create_dir_all(&dir).unwrap();
         let tmp = dir.join("config.toml");
         fs::write(

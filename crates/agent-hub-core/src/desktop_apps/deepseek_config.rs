@@ -254,7 +254,7 @@ fn yaml_quote(s: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-fn build_pi_ai_block(provider: &ProviderProfile, port: u16) -> String {
+fn build_agent_hub_provider_entry(provider: &ProviderProfile, port: u16) -> String {
     let url = gateway_url(port);
     let display_name = format!("WireLoom ({})", provider.name.trim());
     let raw_models = provider.available_models();
@@ -301,7 +301,7 @@ fn build_pi_ai_block(provider: &ProviderProfile, port: u16) -> String {
     };
 
     format!(
-        "- id: llm-pi-ai\n  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n  config:\n    providers:\n      agent-hub:\n        displayName: {}\n        apiKeyEnv: {}\n        api: {}\n        baseURL: {}\n        streamIdleTimeoutMs: {}\n        headers:\n          Authorization: \"Bearer agent-hub-managed\"\n        models:\n{}\n",
+        "      agent-hub:\n        displayName: {}\n        apiKeyEnv: {}\n        api: {}\n        baseURL: {}\n        streamIdleTimeoutMs: {}\n        headers:\n          Authorization: \"Bearer agent-hub-managed\"\n        models:\n{}\n",
         yaml_quote(&display_name),
         yaml_quote(DSH_KEY_REF),
         pi_ai_api,
@@ -309,6 +309,94 @@ fn build_pi_ai_block(provider: &ProviderProfile, port: u16) -> String {
         DSH_IDLE_TIMEOUT_MS,
         model_entries.join("\n")
     )
+}
+
+fn build_pi_ai_block(provider: &ProviderProfile, port: u16) -> String {
+    format!(
+        "- id: llm-pi-ai\n  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n  config:\n    providers:\n{}",
+        build_agent_hub_provider_entry(provider, port)
+    )
+}
+
+fn indent_of(line: &str) -> usize {
+    line.bytes().take_while(|b| *b == b' ').count()
+}
+
+/// Removes the `agent-hub:` route inside an existing `- id: llm-pi-ai` block
+/// while preserving any other custom providers the user configured there
+/// (matching Magpie's `dsh.go` route-level merge). Returns `(updated_text,
+/// has_other_providers, had_providers_section)`.
+fn strip_agent_hub_provider(block_text: &str) -> (String, bool, bool) {
+    let lines: Vec<&str> = block_text.lines().collect();
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut providers_indent: Option<usize> = None;
+    let mut skipping_indent: Option<usize> = None;
+    let mut has_other_providers = false;
+    let mut had_providers_section = false;
+
+    for line in lines {
+        let trimmed = line.trim();
+        let ind = indent_of(line);
+
+        if let Some(skip_ind) = skipping_indent {
+            if trimmed.is_empty() || trimmed.starts_with('#') || ind > skip_ind {
+                continue;
+            }
+            skipping_indent = None;
+        }
+
+        if let Some(p_ind) = providers_indent {
+            if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                if ind <= p_ind {
+                    providers_indent = None;
+                } else if ind == p_ind + 2 {
+                    let key = trimmed.split(':').next().unwrap_or("").trim().trim_matches('"').trim_matches('\'');
+                    if key == "agent-hub" {
+                        skipping_indent = Some(ind);
+                        continue;
+                    } else if !key.is_empty() {
+                        has_other_providers = true;
+                    }
+                }
+            }
+        }
+
+        if trimmed == "providers:" {
+            providers_indent = Some(ind);
+            had_providers_section = true;
+        }
+        out.push(line);
+    }
+
+    let mut rendered = out.join("\n");
+    if !rendered.ends_with('\n') {
+        rendered.push('\n');
+    }
+    (rendered, has_other_providers, had_providers_section)
+}
+
+/// Merges WireLoom's `agent-hub:` route into an existing `- id: llm-pi-ai`
+/// block without clobbering sibling user-configured providers.
+fn merge_pi_ai_block(existing_block: &str, provider: &ProviderProfile, port: u16) -> String {
+    let (cleaned, _, had_providers) = strip_agent_hub_provider(existing_block);
+    if !had_providers {
+        return build_pi_ai_block(provider, port);
+    }
+    let entry = build_agent_hub_provider_entry(provider, port);
+    let mut out = String::new();
+    let mut inserted = false;
+    for line in cleaned.lines() {
+        out.push_str(line);
+        out.push('\n');
+        if !inserted && line.trim() == "providers:" {
+            out.push_str(&entry);
+            inserted = true;
+        }
+    }
+    if !inserted {
+        return build_pi_ai_block(provider, port);
+    }
+    out
 }
 
 fn build_default_model_block(provider: &ProviderProfile) -> String {
@@ -463,17 +551,16 @@ fn sync_in(
         }
     }
 
-    let pi_ai_block = TopBlock {
-        id: Some("llm-pi-ai".to_string()),
-        text: build_pi_ai_block(provider, port),
-    };
     if let Some(slot) = blocks
         .iter_mut()
         .find(|b| b.id.as_deref() == Some("llm-pi-ai"))
     {
-        *slot = pi_ai_block;
+        slot.text = merge_pi_ai_block(&slot.text, provider, port);
     } else {
-        blocks.push(pi_ai_block);
+        blocks.push(TopBlock {
+            id: Some("llm-pi-ai".to_string()),
+            text: build_pi_ai_block(provider, port),
+        });
     }
 
     let default_block = TopBlock {
@@ -499,9 +586,20 @@ fn restore_in(patch_path: &Path, default_backup_path: &Path) -> anyhow::Result<(
     let raw = std::fs::read_to_string(patch_path)?;
     let (preamble, mut blocks) = split_top_blocks(&raw);
 
-    blocks.retain(|b| {
-        !(b.id.as_deref() == Some("llm-pi-ai") && b.text.contains("agent-hub:"))
-    });
+    let mut i = 0;
+    while i < blocks.len() {
+        if blocks[i].id.as_deref() == Some("llm-pi-ai") && blocks[i].text.contains("agent-hub:") {
+            let (cleaned, has_others, _) = strip_agent_hub_provider(&blocks[i].text);
+            if has_others {
+                blocks[i].text = cleaned;
+                i += 1;
+            } else {
+                blocks.remove(i);
+            }
+        } else {
+            i += 1;
+        }
+    }
 
     if let Some(idx) = blocks
         .iter()
@@ -648,5 +746,34 @@ mod tests {
         assert!(build_pi_ai_block(&p, 18999).contains("api: openai-responses"));
         p.protocol = "anthropic".into();
         assert!(build_pi_ai_block(&p, 18999).contains("api: anthropic-messages"));
+    }
+
+    #[test]
+    fn sync_and_restore_preserve_sibling_custom_providers_in_llm_pi_ai() {
+        let dir = std::env::temp_dir().join(format!(
+            "agent-hub-test-dsh-sibling-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let patch = dir.join("cordis.patch.yml");
+        let backup = dir.join("default-backup.yml");
+
+        let original = "- id: llm-pi-ai\n  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n  config:\n    providers:\n      my-custom:\n        displayName: \"My Custom\"\n        api: openai-completions\n        baseURL: \"https://custom.example/v1\"\n        models:\n          - id: \"custom-1\"\n";
+        std::fs::write(&patch, original).unwrap();
+
+        let provider = sample_provider();
+        sync_in(&patch, &backup, &provider, 18999).unwrap();
+        let synced = std::fs::read_to_string(&patch).unwrap();
+        assert!(synced.contains("agent-hub:"));
+        assert!(synced.contains("my-custom:"));
+        assert!(synced.contains("https://custom.example/v1"));
+
+        restore_in(&patch, &backup).unwrap();
+        let restored = std::fs::read_to_string(&patch).unwrap();
+        assert!(!restored.contains("agent-hub:"));
+        assert!(restored.contains("my-custom:"));
+        assert!(restored.contains("https://custom.example/v1"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

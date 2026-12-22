@@ -102,11 +102,83 @@ fn build_model_capabilities(provider: &ProviderConfig) -> Option<String> {
     }
 }
 
+/// Cloud provider switches in Claude Code that completely bypass
+/// `ANTHROPIC_BASE_URL` when truthy (matching Magpie's `claudeClouds`).
+const CLAUDE_CLOUD_SWITCHES: &[(&str, &str)] = &[
+    ("CLAUDE_CODE_USE_BEDROCK", "Amazon Bedrock"),
+    ("CLAUDE_CODE_USE_VERTEX", "Google Vertex AI"),
+    ("CLAUDE_CODE_USE_FOUNDRY", "Microsoft Foundry"),
+    ("CLAUDE_CODE_USE_ANTHROPIC_AWS", "Claude Platform on AWS"),
+    (
+        "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+        "Claude Platform on Google Cloud",
+    ),
+    ("CLAUDE_CODE_USE_MANTLE", "Amazon Bedrock (Mantle)"),
+];
+
+/// Tier description/capability metadata env vars that can go stale and show a
+/// wrong model name in Claude Code's `/model` picker when tiers change.
+const CLAUDE_TIER_ABOUT_KEYS: &[&str] = &[
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL_SUPPORTED_CAPABILITIES",
+];
+
+fn claude_switch_on(v: &str) -> bool {
+    matches!(
+        v.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+/// Checks whether a cloud provider switch (`CLAUDE_CODE_USE_BEDROCK`, etc.) is
+/// enabled in `settings.json` or the current environment, which causes Claude
+/// Code to bypass `ANTHROPIC_BASE_URL` and ignore WireLoom's local gateway.
+pub fn detect_claude_cloud_conflict(config_file: &Path) -> Option<String> {
+    let settings_env = std::fs::read_to_string(config_file)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|root| root.get("env").cloned());
+
+    for &(var, cloud_name) in CLAUDE_CLOUD_SWITCHES {
+        if let Some(val) = settings_env
+            .as_ref()
+            .and_then(|e| e.get(var))
+            .and_then(Value::as_str)
+        {
+            if claude_switch_on(val) {
+                return Some(format!(
+                    "settings.json 中启用了 {var}（{cloud_name}），会绕过 WireLoom 代理"
+                ));
+            }
+            continue;
+        }
+        if let Ok(val) = std::env::var(var) {
+            if claude_switch_on(&val) {
+                return Some(format!(
+                    "环境变量中启用了 {var}（{cloud_name}），会绕过 WireLoom 代理"
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// Merges agent-hub's managed keys into `~/.claude/settings.json` without
 /// touching anything else the user (or Claude Code itself) has put there,
 /// following Magpie's `internal/agent/claude.go`:
 /// - Points `env.ANTHROPIC_BASE_URL` at the local proxy
-/// - Sets `model` (top-level) and `env.ANTHROPIC_MODEL` + tier defaults
+/// - Sets top-level `model` (and removes `env.ANTHROPIC_MODEL`, which outranks
+///   `model` and makes `/model` picks reset on restart) + tier defaults
 ///   (`HAIKU`, `SONNET`, `OPUS`, `ANTHROPIC_SMALL_FAST_MODEL`)
 /// - Populates `modelPicker` with the provider's catalog so `/model` inside
 ///   Claude Code CLI lists every ticked model
@@ -163,7 +235,13 @@ pub fn inject_claude_settings(config_file: &Path, provider: &ProviderConfig) -> 
 
     env.insert("ANTHROPIC_BASE_URL".into(), json!(provider.base_url));
     env.insert("ANTHROPIC_AUTH_TOKEN".into(), json!("agent-hub-managed"));
-    env.insert("ANTHROPIC_MODEL".into(), json!(provider.model));
+    // Remove `env.ANTHROPIC_MODEL` (matching latest Magpie `claude.go:31-33`):
+    // `ANTHROPIC_MODEL` overrides top-level `settings.json` `model`, causing
+    // models switched via `/model` inside Claude Code CLI to revert on restart.
+    env.remove("ANTHROPIC_MODEL");
+    for key in CLAUDE_TIER_ABOUT_KEYS {
+        env.remove(*key);
+    }
     for (key, tier) in [
         ("ANTHROPIC_DEFAULT_HAIKU_MODEL", &provider.haiku_model),
         ("ANTHROPIC_DEFAULT_SONNET_MODEL", &provider.sonnet_model),
@@ -236,6 +314,7 @@ pub fn remove_claude_settings(config_file: &Path) -> anyhow::Result<()> {
                 "ANTHROPIC_DEFAULT_HAIKU_MODEL",
                 "ANTHROPIC_DEFAULT_SONNET_MODEL",
                 "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                "ANTHROPIC_DEFAULT_FABLE_MODEL",
                 "ANTHROPIC_SMALL_FAST_MODEL",
                 "CLAUDE_CODE_SUBAGENT_MODEL",
                 "CLAUDE_CODE_DISABLE_EXPLORE_INHERIT_CAP",
@@ -245,6 +324,9 @@ pub fn remove_claude_settings(config_file: &Path) -> anyhow::Result<()> {
                 "ENABLE_TOOL_SEARCH",
             ] {
                 env.remove(key);
+            }
+            for key in CLAUDE_TIER_ABOUT_KEYS {
+                env.remove(*key);
             }
         }
     }
@@ -266,6 +348,7 @@ mod tests {
             opus_model: None,
             models: vec!["test-model".to_string(), "deepseek-v4-pro[1m]".to_string()],
             provider_name: Some("TestProvider".to_string()),
+            codex_keep_chatgpt_auth: false,
         }
     }
 
@@ -278,7 +361,7 @@ mod tests {
 
         let root: Value = serde_json::from_str(&fs::read_to_string(&tmp).unwrap()).unwrap();
         assert_eq!(root["env"]["ANTHROPIC_BASE_URL"], "http://127.0.0.1:9999");
-        assert_eq!(root["env"]["ANTHROPIC_MODEL"], "test-model");
+        assert!(root["env"].get("ANTHROPIC_MODEL").is_none());
         assert_eq!(root["model"], "test-model");
         assert_eq!(root["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "test-haiku");
         assert_eq!(root["env"]["ANTHROPIC_SMALL_FAST_MODEL"], "test-haiku");
@@ -292,11 +375,11 @@ mod tests {
     }
 
     #[test]
-    fn preserves_unrelated_keys_when_merging() {
+    fn preserves_unrelated_keys_when_merging_and_strips_stale_anthropic_model() {
         let tmp = std::env::temp_dir().join("agent-hub-test-claude-settings-merge.json");
         fs::write(
             &tmp,
-            r#"{"theme":"dark","env":{"SOME_OTHER_VAR":"keep-me"}}"#,
+            r#"{"theme":"dark","env":{"SOME_OTHER_VAR":"keep-me","ANTHROPIC_MODEL":"stale-model","ANTHROPIC_DEFAULT_SONNET_MODEL_NAME":"old-sonnet"}}"#,
         )
         .unwrap();
 
@@ -305,7 +388,22 @@ mod tests {
         let root: Value = serde_json::from_str(&fs::read_to_string(&tmp).unwrap()).unwrap();
         assert_eq!(root["theme"], "dark");
         assert_eq!(root["env"]["SOME_OTHER_VAR"], "keep-me");
-        assert_eq!(root["env"]["ANTHROPIC_MODEL"], "test-model");
+        assert!(root["env"].get("ANTHROPIC_MODEL").is_none());
+        assert!(root["env"]
+            .get("ANTHROPIC_DEFAULT_SONNET_MODEL_NAME")
+            .is_none());
+        assert_eq!(root["model"], "test-model");
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn detects_cloud_provider_switch_conflict_in_settings() {
+        let tmp = std::env::temp_dir().join("agent-hub-test-claude-cloud-conflict.json");
+        fs::write(&tmp, r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}"#).unwrap();
+        let conflict = detect_claude_cloud_conflict(&tmp);
+        assert!(conflict
+            .as_deref()
+            .is_some_and(|m| m.contains("CLAUDE_CODE_USE_BEDROCK")));
         let _ = fs::remove_file(&tmp);
     }
 
@@ -377,7 +475,8 @@ mod tests {
         let root: Value = serde_json::from_str(&fs::read_to_string(&tmp).unwrap()).unwrap();
         assert!(root["env"].get("ANTHROPIC_DEFAULT_HAIKU_MODEL").is_none());
         assert!(root["env"].get("ANTHROPIC_SMALL_FAST_MODEL").is_none());
-        assert_eq!(root["env"]["ANTHROPIC_MODEL"], "test-model");
+        assert!(root["env"].get("ANTHROPIC_MODEL").is_none());
+        assert_eq!(root["model"], "test-model");
         let _ = fs::remove_file(&tmp);
     }
 }

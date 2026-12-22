@@ -353,6 +353,21 @@ mod windows_impl {
             .spawn()?;
         Ok(())
     }
+
+    pub fn restart() -> anyhow::Result<()> {
+        let pkg = detect_package()
+            .ok_or_else(|| anyhow::anyhow!("Codex desktop app is not installed"))?;
+        let install_prefix = pkg.install_location.to_string_lossy().replace('\'', "''");
+        let kill_cmd = format!(
+            "Get-Process | Where-Object {{ $_.Path -and $_.Path.StartsWith('{install_prefix}', [System.StringComparison]::OrdinalIgnoreCase) }} | Stop-Process -Force -ErrorAction SilentlyContinue"
+        );
+        let _ = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", &kill_cmd])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        launch()
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -470,6 +485,14 @@ mod macos_impl {
         std::process::Command::new("open").arg(&app).spawn()?;
         Ok(())
     }
+
+    pub fn restart() -> anyhow::Result<()> {
+        let _ = std::process::Command::new("killall")
+            .args(["-9", "ChatGPT", "Codex"])
+            .status();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        launch()
+    }
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -491,11 +514,15 @@ mod unsupported_impl {
     pub fn launch() -> anyhow::Result<()> {
         anyhow::bail!("Codex desktop app is not supported on this platform")
     }
+
+    pub fn restart() -> anyhow::Result<()> {
+        anyhow::bail!("Codex desktop app is not supported on this platform")
+    }
 }
 
 #[cfg(target_os = "macos")]
-pub use macos_impl::{detect, install, launch, uninstall};
+pub use macos_impl::{detect, install, launch, restart, uninstall};
 #[cfg(not(any(windows, target_os = "macos")))]
-pub use unsupported_impl::{detect, install, launch, uninstall};
+pub use unsupported_impl::{detect, install, launch, restart, uninstall};
 #[cfg(windows)]
-pub use windows_impl::{detect, install, launch, uninstall};
+pub use windows_impl::{detect, install, launch, restart, uninstall};

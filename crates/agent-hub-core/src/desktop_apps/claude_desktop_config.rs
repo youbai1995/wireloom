@@ -16,6 +16,7 @@ const PROFILE_ID: &str = "a6859b71-b308-4b1b-a5ed-74ee953c38c0";
 const PROFILE_NAME: &str = "Agent Hub";
 const CONFIG_FILE: &str = "claude_desktop_config.json";
 const SNAPSHOT_FILE: &str = "claude-desktop-local-profile.json";
+const MSIX_SNAPSHOT_FILE: &str = "claude-desktop-msix-profile.json";
 
 pub fn gateway_token() -> anyhow::Result<String> {
     let path = crate::home_dir()?.join("desktop-gateway-token");
@@ -107,6 +108,57 @@ impl Paths {
     }
 }
 
+fn build_paths(normal: PathBuf, threep: PathBuf, snapshot_name: &str) -> anyhow::Result<Paths> {
+    let library = threep.join("configLibrary");
+    Ok(Paths {
+        normal: normal.join(CONFIG_FILE),
+        threep: threep.join(CONFIG_FILE),
+        profile: library.join(format!("{PROFILE_ID}.json")),
+        meta: library.join("_meta.json"),
+        snapshot: crate::backups_dir()?.join(snapshot_name),
+    })
+}
+
+/// Discovers Claude Desktop's MSIX package `LocalCache` directory on Windows
+/// (`Packages\Claude_<publisher>` or `Packages\AnthropicPBC.Claude_<publisher>`,
+/// matching Magpie's `desktopdir.packageDir`). Packaged builds up to 2.x read
+/// `LocalCache\Local\Claude(-3p)`, while newer builds read `%LOCALAPPDATA%\Claude(-3p)`.
+#[cfg(any(windows, test))]
+fn find_msix_local_cache(local_app_data: &Path) -> Option<PathBuf> {
+    let packages_dir = local_app_data.join("Packages");
+    let entries = std::fs::read_dir(packages_dir).ok()?;
+    let mut candidates: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_dir() {
+                return None;
+            }
+            let name = entry.file_name().to_str()?.to_string();
+            let matches_family = name.starts_with("Claude_")
+                || name.starts_with("AnthropicPBC.Claude_");
+            matches_family.then(|| path.join("LocalCache"))
+        })
+        .collect();
+    candidates.sort();
+    for cache in &candidates {
+        if cache
+            .join("Roaming")
+            .join("Claude")
+            .join("Local State")
+            .is_file()
+            || cache
+                .join("Local")
+                .join("Claude-3p")
+                .join("Local State")
+                .is_file()
+        {
+            return Some(cache.clone());
+        }
+    }
+    candidates.into_iter().next()
+}
+
 fn paths() -> anyhow::Result<Paths> {
     #[cfg(windows)]
     let (normal, threep) = {
@@ -122,14 +174,27 @@ fn paths() -> anyhow::Result<Paths> {
     };
     #[cfg(not(any(windows, target_os = "macos")))]
     let (normal, threep) = { bail!("当前平台暂未支持 Desktop 本地配置") };
-    let library = threep.join("configLibrary");
-    Ok(Paths {
-        normal: normal.join(CONFIG_FILE),
-        threep: threep.join(CONFIG_FILE),
-        profile: library.join(format!("{PROFILE_ID}.json")),
-        meta: library.join("_meta.json"),
-        snapshot: crate::backups_dir()?.join(SNAPSHOT_FILE),
-    })
+    build_paths(normal, threep, SNAPSHOT_FILE)
+}
+
+/// Returns all configuration path sets to synchronize. On Windows MSIX
+/// installations this includes both `%LOCALAPPDATA%\Claude(-3p)` and the
+/// package's `LocalCache\Local\Claude(-3p)` so every Desktop build picks up the
+/// WireLoom 3P gateway profile.
+fn all_paths() -> anyhow::Result<Vec<Paths>> {
+    let mut sets = vec![paths()?];
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        if let Some(cache) = find_msix_local_cache(&local) {
+            let local_cache = cache.join("Local");
+            sets.push(build_paths(
+                local_cache.join("Claude"),
+                local_cache.join("Claude-3p"),
+                MSIX_SNAPSHOT_FILE,
+            )?);
+        }
+    }
+    Ok(sets)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -639,14 +704,26 @@ pub fn sync(provider: &ProviderProfile, port: u16) -> anyhow::Result<()> {
         .lock()
         .map_err(|_| anyhow::anyhow!("Desktop 配置锁不可用"))?;
     let credential = gateway_token()?;
-    sync_at(&paths()?, provider, port, &credential)
+    let sets = all_paths()?;
+    sync_at(&sets[0], provider, port, &credential)?;
+    // Best-effort sync to MSIX package `LocalCache\Local` alongside standard
+    // `%LOCALAPPDATA%` so packaged Claude Desktop 2.x and 2.31226+ both work.
+    for extra in sets.iter().skip(1) {
+        let _ = sync_at(extra, provider, port, &credential);
+    }
+    Ok(())
 }
 
 pub fn restore() -> anyhow::Result<()> {
     let _guard = config_lock()
         .lock()
         .map_err(|_| anyhow::anyhow!("Desktop 配置锁不可用"))?;
-    restore_at(&paths()?)
+    let sets = all_paths()?;
+    restore_at(&sets[0])?;
+    for extra in sets.iter().skip(1) {
+        let _ = restore_at(extra);
+    }
+    Ok(())
 }
 
 fn gateway_url(port: u16) -> String {

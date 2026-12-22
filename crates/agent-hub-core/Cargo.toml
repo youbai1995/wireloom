@@ -25,5 +25,6 @@ async-trait = "0.1"
 which = "6"
 sha2 = "0.10"
 base64 = "0.22"
+rusqlite = { version = "0.32", features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]

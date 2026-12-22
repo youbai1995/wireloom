@@ -546,6 +546,13 @@ pub struct ActiveSelection {
     pub models: ToolModelSelection,
     #[serde(default)]
     pub enabled: EnabledFlags,
+    /// When false (default, matching Magpie's `Always magpie` / gateway mode),
+    /// Codex runs strictly on WireLoom's gateway without binding the user's
+    /// personal ChatGPT account (`requires_openai_auth = false`). When true,
+    /// WireLoom sets `requires_openai_auth = true` if `~/.codex/auth.json` has
+    /// a ChatGPT sign-in so Codex Desktop keeps cloud chats/projects.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub codex_keep_chatgpt_auth: bool,
 }
 
 /// Per-tool model override chosen on the CLI / Desktop Management card
@@ -2076,6 +2083,20 @@ fn set_tool_model_in(dir: &Path, tool_id: &str, model: &str) -> anyhow::Result<P
 /// config keys to match — this only updates the bookkeeping.
 pub fn set_enabled(tool_id: &str, enabled: bool) -> anyhow::Result<()> {
     set_enabled_in(&crate::home_dir()?, tool_id, enabled)
+}
+
+pub fn codex_keep_chatgpt_auth() -> bool {
+    active_selection()
+        .map(|s| s.codex_keep_chatgpt_auth)
+        .unwrap_or(false)
+}
+
+pub fn set_codex_keep_chatgpt_auth(keep: bool) -> anyhow::Result<bool> {
+    let dir = crate::home_dir()?;
+    let mut file = load_file_in(&dir)?;
+    file.active.codex_keep_chatgpt_auth = keep;
+    save_file_in(&dir, &file)?;
+    Ok(keep)
 }
 
 fn set_enabled_in(dir: &Path, tool_id: &str, enabled: bool) -> anyhow::Result<()> {

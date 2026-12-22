@@ -1,9 +1,79 @@
 use super::{backup_before_edit, ProviderConfig};
 use crate::desktop_apps::claude_desktop_models::strip_one_m;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const AGY_PROXY_PREFIX: &str = "/agy";
+
+fn antigravity_admin_settings_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("ProgramData")
+            .map(PathBuf::from)
+            .map(|d| d.join("Antigravity").join("admin_settings.json"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Some(PathBuf::from(
+            "/Library/Application Support/Antigravity/admin_settings.json",
+        ))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Some(PathBuf::from("/etc/antigravity/admin_settings.json"))
+    }
+}
+
+/// Checks whether an enterprise `admin_settings.json` or `AGY_LLM_GATEWAY_URL`
+/// environment variable overrides the user's `~/.gemini/config/config.json`
+/// gateway (matching Magpie's `antigravity.go`).
+pub fn detect_antigravity_override(expected_gateway_url: &str) -> Option<String> {
+    let expected = expected_gateway_url.trim_end_matches('/');
+    if let Ok(env_url) = std::env::var("AGY_LLM_GATEWAY_URL") {
+        let trimmed = env_url.trim().trim_end_matches('/');
+        if !trimmed.is_empty() && trimmed != expected {
+            return Some(format!(
+                "环境变量 AGY_LLM_GATEWAY_URL ({trimmed}) 覆盖了 WireLoom 网关"
+            ));
+        }
+    }
+    if let Some(admin_path) = antigravity_admin_settings_path() {
+        if let Ok(raw) = std::fs::read_to_string(&admin_path) {
+            if let Ok(root) = serde_json::from_str::<Value>(&raw) {
+                if let Some(admin_url) = root
+                    .pointer("/gateway/url")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if admin_url.trim_end_matches('/') != expected {
+                        return Some(format!(
+                            "系统级 admin_settings.json 网关 ({admin_url}) 覆盖了本地配置"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Resolves legacy `~/.antigravity/settings.json` (read by Antigravity <= 2.29)
+/// from `~/.gemini/config/config.json`.
+fn legacy_settings_path(config_file: &Path) -> Option<PathBuf> {
+    let gemini_dir = config_file.parent()?.parent()?;
+    if gemini_dir.file_name().and_then(|n| n.to_str()) != Some(".gemini") {
+        return None;
+    }
+    let home = gemini_dir.parent()?;
+    let legacy_dir = home.join(".antigravity");
+    let legacy_file = legacy_dir.join("settings.json");
+    if legacy_dir.is_dir() || legacy_file.is_file() {
+        Some(legacy_file)
+    } else {
+        None
+    }
+}
 
 pub fn read_antigravity_gateway_status(config_file: &Path) -> (bool, Option<String>) {
     let Ok(raw) = std::fs::read_to_string(config_file) else {
@@ -73,14 +143,7 @@ fn release_legacy_cli_model_provider(config_file: &Path) {
     }
 }
 
-/// Writes WireLoom's local proxy gateway and model catalog into
-/// `~/.gemini/config/config.json` (shared by both `agy` CLI and Antigravity
-/// Desktop), preserving unrelated top-level keys (`plugins`, `sidecars`,
-/// `userSettings`, etc.).
-pub fn inject_antigravity_config(
-    config_file: &Path,
-    provider: &ProviderConfig,
-) -> anyhow::Result<()> {
+fn inject_antigravity_file(config_file: &Path, provider: &ProviderConfig) -> anyhow::Result<()> {
     backup_before_edit(config_file)?;
 
     let mut root: Value = if config_file.exists() {
@@ -106,6 +169,7 @@ pub fn inject_antigravity_config(
         provider.base_url.trim_end_matches('/'),
         AGY_PROXY_PREFIX
     );
+    let list_source = format!("{gateway_url}/v1/models?format=antigravity");
 
     let catalog = collect_catalog_models(provider);
     let (bare_main, main_1m) = strip_one_m(provider.model.trim());
@@ -160,6 +224,7 @@ pub fn inject_antigravity_config(
         "models".into(),
         json!({
             "defaultModelId": default_model,
+            "listSource": list_source,
             "list": model_entries,
         }),
     );
@@ -169,14 +234,27 @@ pub fn inject_antigravity_config(
     }
     let pretty = serde_json::to_string_pretty(&root)?;
     std::fs::write(config_file, pretty)?;
+    Ok(())
+}
+
+/// Writes WireLoom's local proxy gateway and model catalog into
+/// `~/.gemini/config/config.json` (shared by both `agy` CLI and Antigravity
+/// Desktop >= 2.30), and mirrors into legacy `~/.antigravity/settings.json`
+/// when present, preserving unrelated top-level keys (`plugins`, `sidecars`,
+/// `userSettings`, etc.).
+pub fn inject_antigravity_config(
+    config_file: &Path,
+    provider: &ProviderConfig,
+) -> anyhow::Result<()> {
+    inject_antigravity_file(config_file, provider)?;
+    if let Some(legacy) = legacy_settings_path(config_file) {
+        let _ = inject_antigravity_file(&legacy, provider);
+    }
     release_legacy_cli_model_provider(config_file);
     Ok(())
 }
 
-/// Removes `gateway` and `models` from `~/.gemini/config/config.json` so
-/// Antigravity CLI (`agy`) and Antigravity Desktop return to native Google
-/// account login, preserving all other settings (`plugins`, `userSettings`, …).
-pub fn remove_antigravity_config(config_file: &Path) -> anyhow::Result<()> {
+fn remove_antigravity_file(config_file: &Path) -> anyhow::Result<()> {
     if !config_file.exists() {
         return Ok(());
     }
@@ -190,6 +268,18 @@ pub fn remove_antigravity_config(config_file: &Path) -> anyhow::Result<()> {
         root_obj.remove("models");
     }
     std::fs::write(config_file, serde_json::to_string_pretty(&root)?)?;
+    Ok(())
+}
+
+/// Removes `gateway` and `models` from `~/.gemini/config/config.json` (and
+/// legacy `~/.antigravity/settings.json` if present) so Antigravity CLI (`agy`)
+/// and Antigravity Desktop return to native Google account login, preserving
+/// all other settings (`plugins`, `userSettings`, …).
+pub fn remove_antigravity_config(config_file: &Path) -> anyhow::Result<()> {
+    remove_antigravity_file(config_file)?;
+    if let Some(legacy) = legacy_settings_path(config_file) {
+        let _ = remove_antigravity_file(&legacy);
+    }
     Ok(())
 }
 
@@ -207,6 +297,7 @@ mod tests {
             opus_model: None,
             models: vec!["glm-5.3[1m]".to_string(), "deepseek-v4-pro".to_string()],
             provider_name: Some("GLM".to_string()),
+            codex_keep_chatgpt_auth: false,
         }
     }
 
@@ -216,13 +307,16 @@ mod tests {
             "agent-hub-test-agy-cfg-{}",
             uuid::Uuid::new_v4()
         ));
-        fs::create_dir_all(&dir).unwrap();
-        let cfg = dir.join("config.json");
+        let cfg = dir.join(".gemini").join("config").join("config.json");
+        let legacy = dir.join(".antigravity").join("settings.json");
+        fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
         fs::write(
             &cfg,
             r#"{"plugins":{"foo":true},"userSettings":{"theme":"dark"}}"#,
         )
         .unwrap();
+        fs::write(&legacy, r#"{"theme":"light"}"#).unwrap();
 
         inject_antigravity_config(&cfg, &sample_provider()).unwrap();
 
@@ -235,12 +329,26 @@ mod tests {
         assert_eq!(root["userSettings"]["theme"], "dark");
         assert_eq!(root["gateway"]["wireProtocol"], "openai");
         assert_eq!(root["models"]["defaultModelId"], "glm-5.3");
+        assert_eq!(
+            root["models"]["listSource"],
+            "http://127.0.0.1:18999/agy/v1/models?format=antigravity"
+        );
         let list = root["models"]["list"].as_array().unwrap();
         assert_eq!(list.len(), 2);
         assert_eq!(list[0]["modelId"], "glm-5.3");
         assert_eq!(list[0]["maxTokens"], 1_000_000);
         assert_eq!(list[1]["modelId"], "deepseek-v4-pro");
         assert_eq!(list[1]["maxTokens"], 262_144);
+
+        // Legacy `~/.antigravity/settings.json` also mirrored while preserving keys
+        let legacy_root: Value =
+            serde_json::from_str(&fs::read_to_string(&legacy).unwrap()).unwrap();
+        assert_eq!(legacy_root["theme"], "light");
+        assert_eq!(legacy_root["gateway"]["enabled"], true);
+        assert_eq!(
+            legacy_root["models"]["listSource"],
+            "http://127.0.0.1:18999/agy/v1/models?format=antigravity"
+        );
 
         remove_antigravity_config(&cfg).unwrap();
         let (enabled, url) = read_antigravity_gateway_status(&cfg);
@@ -252,6 +360,11 @@ mod tests {
         assert_eq!(root["userSettings"]["theme"], "dark");
         assert!(root.get("gateway").is_none());
         assert!(root.get("models").is_none());
+
+        let legacy_root: Value =
+            serde_json::from_str(&fs::read_to_string(&legacy).unwrap()).unwrap();
+        assert_eq!(legacy_root["theme"], "light");
+        assert!(legacy_root.get("gateway").is_none());
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -78,6 +78,8 @@ pub fn run() {
             commands::install_codex_desktop,
             commands::uninstall_codex_desktop,
             commands::launch_codex_desktop,
+            commands::restart_codex_desktop,
+            commands::set_codex_keep_chatgpt_auth,
             commands::list_mcp_agents,
             commands::list_mcp_servers,
             commands::add_mcp_server,

@@ -1,8 +1,9 @@
 use agent_hub_core::cli_manager::{self, InstallProgress, InstalledInfo};
 use agent_hub_core::config_inject::{
-    inject_antigravity_config, inject_claude_settings, inject_codex_config,
-    remove_antigravity_config, remove_claude_settings, remove_codex_config,
-    ProviderConfig as InjectProviderConfig, AGY_PROXY_PREFIX,
+    detect_antigravity_override, detect_claude_cloud_conflict, inject_antigravity_config,
+    inject_claude_settings, inject_codex_config, remove_antigravity_config,
+    remove_claude_settings, remove_codex_config, ProviderConfig as InjectProviderConfig,
+    AGY_PROXY_PREFIX,
 };
 use agent_hub_core::desktop_apps::{self, DesktopAppInfo};
 use agent_hub_core::launch_config::{self, LaunchConfig};
@@ -231,6 +232,9 @@ fn detect_gateway_drift(tool: &dyn cli_manager::CliTool, proxy_port: Option<u16>
     let expected_base = proxy::proxy_base_url(port);
     match tool.id() {
         "claude-code" => {
+            if let Some(cloud_conflict) = detect_claude_cloud_conflict(&paths.config_file) {
+                return Some(cloud_conflict);
+            }
             let actual = agent_hub_core::config_inject::read_claude_base_url(&paths.config_file);
             if actual.as_deref() == Some(expected_base.as_str()) {
                 None
@@ -261,6 +265,9 @@ fn detect_gateway_drift(tool: &dyn cli_manager::CliTool, proxy_port: Option<u16>
         }
         "antigravity" => {
             let expected_agy = format!("{expected_base}{AGY_PROXY_PREFIX}");
+            if let Some(override_conflict) = detect_antigravity_override(&expected_agy) {
+                return Some(override_conflict);
+            }
             let (enabled, url) =
                 agent_hub_core::config_inject::read_antigravity_gateway_status(&paths.config_file);
             if enabled && url.as_deref() == Some(expected_agy.as_str()) {
@@ -699,6 +706,7 @@ fn inject_provider_config(
         opus_model: provider.opus_model.clone().or(same_tier),
         models: provider.models.clone(),
         provider_name: Some(provider.name.clone()),
+        codex_keep_chatgpt_auth: proxy::codex_keep_chatgpt_auth(),
     };
     let paths = tool.config_paths();
     let result = match tool.id() {
@@ -749,7 +757,9 @@ pub fn sync_active_cli_proxy_port(port: u16) {
                         .map(|u| u.trim_end_matches('/') == expected_url)
                         .unwrap_or(false);
                     let needs_picker = val.get("modelPicker").is_none();
-                    if is_ours && (!url_matches || needs_picker) {
+                    let has_stale_anthropic_model =
+                        env.and_then(|e| e.get("ANTHROPIC_MODEL")).is_some();
+                    if is_ours && (!url_matches || needs_picker || has_stale_anthropic_model) {
                         let _ = inject_provider_config("claude-code", &provider, port);
                     }
                 }
@@ -766,8 +776,15 @@ pub fn sync_active_cli_proxy_port(port: u16) {
                 let expected_codex_url = format!("{expected_url}/v1");
                 let has_legacy_chat = raw.contains("wire_api = \"chat\"");
                 let missing_catalog = !raw.contains("model_catalog_json");
+                let missing_ws_flag = !raw.contains("supports_websockets = false");
+                let keep_auth = proxy::codex_keep_chatgpt_auth();
+                let auth_mismatch = !keep_auth && raw.contains("requires_openai_auth = true");
                 if raw.contains("model_provider = \"agent-hub\"")
-                    && (!raw.contains(&expected_codex_url) || has_legacy_chat || missing_catalog)
+                    && (!raw.contains(&expected_codex_url)
+                        || has_legacy_chat
+                        || missing_catalog
+                        || missing_ws_flag
+                        || auth_mismatch)
                 {
                     let _ = inject_provider_config("codex", &provider, port);
                 } else if has_legacy_chat && raw.contains("[model_providers.agent-hub]") {
@@ -794,7 +811,8 @@ pub fn sync_active_cli_proxy_port(port: u16) {
                         .and_then(|v| v.as_str())
                         .map(|u| u.trim_end_matches('/') == expected_agy_url)
                         .unwrap_or(false);
-                    if is_ours && !url_matches {
+                    let missing_list_source = val.pointer("/models/listSource").is_none();
+                    if is_ours && (!url_matches || missing_list_source) {
                         let _ = inject_provider_config("antigravity", &provider, port);
                     }
                 }
@@ -1112,6 +1130,27 @@ pub async fn uninstall_codex_desktop() -> Result<(), String> {
 #[tauri::command]
 pub async fn launch_codex_desktop() -> Result<(), String> {
     run_blocking(|| desktop_apps::launch_codex_desktop().map_err(|e| e.to_string())).await
+}
+
+#[tauri::command]
+pub async fn restart_codex_desktop() -> Result<(), String> {
+    run_blocking(|| desktop_apps::restart_codex_desktop().map_err(|e| e.to_string())).await
+}
+
+#[tauri::command]
+pub async fn set_codex_keep_chatgpt_auth(
+    state: State<'_, AppState>,
+    keep: bool,
+) -> Result<bool, String> {
+    let saved = proxy::set_codex_keep_chatgpt_auth(keep).map_err(|e| e.to_string())?;
+    if let Ok(Some(provider)) = proxy::active_provider_for("codex") {
+        let port = match state.proxy_port().await {
+            Some(port) => port,
+            None => state.restart_proxy().await.map_err(|e| e.to_string())?,
+        };
+        inject_provider_config("codex", &provider, port)?;
+    }
+    Ok(saved)
 }
 
 /// Current agent-hub app version (from `tauri.conf.json`), shown next to

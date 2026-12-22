@@ -20,7 +20,7 @@ use crate::desktop_apps::claude_desktop_config::gateway_token;
 use crate::desktop_apps::claude_desktop_models;
 use crate::request_log::{self, RequestLogEntry};
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response, Sse};
 use axum::routing::{get, post};
@@ -1415,7 +1415,22 @@ async fn responses_for_provider(
         .and_then(serde_json::Value::as_str)
         .unwrap_or("")
         .to_string();
-    let target_model = provider.resolve_model(&requested_model);
+    // Codex sends internal helper requests (e.g. `codex-auto-review`) by
+    // OpenAI's built-in name regardless of the active provider. Stand in with
+    // the active Codex model when the upstream catalog doesn't list it
+    // (matching Magpie's `codexStandIn`).
+    let effective_requested = if tool == "codex"
+        && requested_model.eq_ignore_ascii_case("codex-auto-review")
+        && !provider
+            .available_models()
+            .iter()
+            .any(|m| claude_desktop_models::strip_one_m(m).0.eq_ignore_ascii_case(&requested_model))
+    {
+        provider.model.clone()
+    } else {
+        requested_model.clone()
+    };
+    let target_model = provider.resolve_model(&effective_requested);
     let response_model = if requested_model.trim().is_empty() {
         target_model.clone()
     } else {
@@ -1716,11 +1731,43 @@ async fn handle_agy_chat_completions(State(state): State<AppState>, body: Body) 
     forward_openai_chat_completions(state, "antigravity", provider, body).await
 }
 
+#[derive(serde::Deserialize, Default)]
+struct AgyModelsQuery {
+    #[serde(default)]
+    format: Option<String>,
+}
+
 /// `GET /agy/v1/models` and `GET /agy/v1beta/models` — serves Antigravity's
 /// gateway model discovery list when queried by `agy` or Antigravity Desktop.
-async fn handle_agy_models() -> Response {
+/// When `?format=antigravity` is requested (from `models.listSource`), returns
+/// Antigravity's native catalog schema (`maxTokens` / `maxOutputTokens` /
+/// `supportsThinking`) so non-built-in models preserve their full 1M context
+/// window instead of falling back to 200K.
+async fn handle_agy_models(Query(query): Query<AgyModelsQuery>) -> Response {
     match active_provider_for("antigravity") {
         Ok(Some(provider)) => {
+            if query
+                .format
+                .as_deref()
+                .is_some_and(|f| f.eq_ignore_ascii_case("antigravity"))
+            {
+                let models: Vec<serde_json::Value> = provider
+                    .available_models()
+                    .into_iter()
+                    .map(|m| {
+                        let (bare, is_one_m) = claude_desktop_models::strip_one_m(&m);
+                        let max_tokens: u64 = if is_one_m { 1_000_000 } else { 262_144 };
+                        serde_json::json!({
+                            "modelId": bare,
+                            "displayName": bare,
+                            "maxTokens": max_tokens,
+                            "maxOutputTokens": 64_000u64,
+                            "supportsThinking": true,
+                        })
+                    })
+                    .collect();
+                return Json(serde_json::json!({ "models": models })).into_response();
+            }
             let data: Vec<serde_json::Value> = provider
                 .available_models()
                 .into_iter()
@@ -1738,7 +1785,8 @@ async fn handle_agy_models() -> Response {
                     })
                 })
                 .collect();
-            Json(serde_json::json!({ "object": "list", "data": data, "models": data })).into_response()
+            Json(serde_json::json!({ "object": "list", "data": data, "models": data }))
+                .into_response()
         }
         Ok(None) => provider_error(),
         Err(err) => upstream_error(&err.to_string()),

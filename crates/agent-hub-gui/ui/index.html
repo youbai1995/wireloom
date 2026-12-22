@@ -4907,9 +4907,12 @@
         if (info) {
           const uninstallBtn = uiButton("卸载", "i-trash", "btn danger");
           uninstallBtn.onclick = () => uninstallCodexDesktop(uninstallBtn);
+          const restartBtn = uiButton("重启", "i-refresh", "btn quiet");
+          restartBtn.title = "重启 Codex 桌面版以重新加载最新配置与模型列表";
+          restartBtn.onclick = () => restartCodexDesktop(restartBtn);
           const launchBtn = uiButton("打开", "i-launch", "btn primary");
           launchBtn.onclick = () => launchCodexDesktop(launchBtn);
-          actions.append(uninstallBtn, launchBtn);
+          actions.append(uninstallBtn, restartBtn, launchBtn);
         } else {
           const installBtn = uiButton("安装", "i-download", "btn quiet");
           installBtn.onclick = () => installCodexDesktop(installBtn);
@@ -4975,6 +4978,38 @@
               },
             })
           );
+          if (isRouted) {
+            const keepAuth = !!(active && active.codex_keep_chatgpt_auth);
+            const modeRow = uiEl("div", "sub");
+            modeRow.style.marginTop = "6px";
+            modeRow.style.display = "flex";
+            modeRow.style.alignItems = "center";
+            modeRow.style.gap = "8px";
+            modeRow.style.flexWrap = "wrap";
+            const cb = document.createElement("input");
+            cb.type = "checkbox";
+            cb.checked = keepAuth;
+            cb.id = "codex-keep-chatgpt-auth";
+            cb.onchange = async () => {
+              cb.disabled = true;
+              try {
+                await invoke("set_codex_keep_chatgpt_auth", { keep: cb.checked });
+              } catch (err) {
+                alert(`切换认证模式失败: ${err}`);
+              } finally {
+                await refreshCodexDesktopCard();
+                await refreshCliList();
+              }
+            };
+            const lbl = document.createElement("label");
+            lbl.htmlFor = cb.id;
+            lbl.style.cursor = "pointer";
+            lbl.textContent = keepAuth
+              ? "已保留 ChatGPT 账号态（修改后请点击「重启」生效）"
+              : "纯中转模式（不绑定个人 ChatGPT 账号，修改配置后请点击「重启」生效）";
+            modeRow.append(cb, lbl);
+            item.appendChild(modeRow);
+          }
         }
         item.appendChild(uiProgressSlot("codex-desktop"));
         container.replaceChildren(item);
@@ -5382,6 +5417,19 @@
         } catch (err) {
           alert(`启动失败: ${err}`);
         } finally {
+          btn.disabled = false;
+        }
+      }
+
+      async function restartCodexDesktop(btn) {
+        btn.disabled = true;
+        setBtnLabel(btn, "重启中…");
+        try {
+          await invoke("restart_codex_desktop");
+        } catch (err) {
+          alert(`重启失败: ${err}`);
+        } finally {
+          setBtnLabel(btn, "重启");
           btn.disabled = false;
         }
       }

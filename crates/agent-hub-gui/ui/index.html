@@ -3808,6 +3808,7 @@
         enabled,
         models,
         selectedModel,
+        desktopManagedModels = false,
         onSelectProvider,
         onSelectModel,
         onToggleEnabled,
@@ -3930,6 +3931,38 @@
             };
             modelNode.appendChild(modelBtn);
             end.appendChild(modelNode);
+          } else if (routed && desktopManagedModels) {
+            const mCount = Array.isArray(models) ? models.length : 0;
+            const hintNode = uiEl("span", "node");
+            hintNode.title = "桌面应用内置模型选择器，WireLoom 已将供应商的全部可选模型同步给桌面端，请直接在桌面端内切换模型";
+            hintNode.style.fontSize = "12px";
+            hintNode.style.color = "var(--ink-2)";
+            hintNode.style.gap = "6px";
+            hintNode.append(
+              document.createTextNode(
+                mCount > 0 ? `桌面端内切换模型（${mCount} 个可选）` : "桌面端内切换模型"
+              )
+            );
+            const syncBtn = document.createElement("button");
+            syncBtn.type = "button";
+            syncBtn.className = "mp-info-btn";
+            syncBtn.title = "刷新上游模型列表并同步给桌面端";
+            syncBtn.setAttribute("aria-label", "刷新上游模型列表");
+            syncBtn.style.cursor = "pointer";
+            syncBtn.appendChild(uiIcon("i-reinstall", "i i-sm"));
+            syncBtn.onclick = async () => {
+              syncBtn.disabled = true;
+              try {
+                await syncSingleProviderModels(activeProvider.id);
+                await refreshAllViewsAfterModelSync();
+              } catch (err) {
+                alert(`刷新模型列表失败: ${err}`);
+              } finally {
+                syncBtn.disabled = false;
+              }
+            };
+            hintNode.appendChild(syncBtn);
+            end.appendChild(hintNode);
           }
 
           const sw = uiEl("span", "sw");
@@ -4896,7 +4929,7 @@
                 activeProviderId,
                 enabled: isRouted,
                 models: availModels,
-                selectedModel,
+                desktopManagedModels: true,
                 onSelectProvider: async (val, selectEl) => {
                   selectEl.disabled = true;
                   try {
@@ -4911,20 +4944,6 @@
                     await refreshClaudeDesktopCard();
                     await refreshProviderList();
                     await refreshProxyStatus();
-                  }
-                },
-                onSelectModel: async (nextModel, selectEl) => {
-                  selectEl.disabled = true;
-                  try {
-                    await invoke("set_cli_tool_model", {
-                      toolId: "claude-desktop",
-                      model: nextModel,
-                    });
-                  } catch (err) {
-                    alert(`切换模型失败: ${err}`);
-                  } finally {
-                    await refreshClaudeDesktopCard();
-                    await refreshProviderList();
                   }
                 },
                 onToggleEnabled: async (nextEnabled, btn) => {
@@ -5043,7 +5062,7 @@
               activeProviderId,
               enabled: isEnabled,
               models: availModels,
-              selectedModel,
+              desktopManagedModels: true,
               onSelectProvider: async (val, selectEl) => {
                 selectEl.disabled = true;
                 try {
@@ -5059,18 +5078,6 @@
                   await refreshCliList();
                   await refreshProviderList();
                   await refreshProxyStatus();
-                }
-              },
-              onSelectModel: async (nextModel, selectEl) => {
-                selectEl.disabled = true;
-                try {
-                  await invoke("set_cli_tool_model", { toolId: "codex", model: nextModel });
-                } catch (err) {
-                  alert(`切换模型失败: ${err}`);
-                } finally {
-                  await refreshCodexDesktopCard();
-                  await refreshCliList();
-                  await refreshProviderList();
                 }
               },
               onToggleEnabled: async (nextEnabled, btn) => {
@@ -5246,7 +5253,7 @@
                 activeProviderId,
                 enabled: isEnabled,
                 models: availModels,
-                selectedModel,
+                desktopManagedModels: true,
                 onSelectProvider: async (val, selectEl) => {
                   selectEl.disabled = true;
                   try {
@@ -5262,18 +5269,6 @@
                     await refreshCliList();
                     await refreshProviderList();
                     await refreshProxyStatus();
-                  }
-                },
-                onSelectModel: async (nextModel, selectEl) => {
-                  selectEl.disabled = true;
-                  try {
-                    await invoke("set_cli_tool_model", { toolId: "antigravity", model: nextModel });
-                  } catch (err) {
-                    alert(`切换模型失败: ${err}`);
-                  } finally {
-                    await refreshAntigravityDesktopCard();
-                    await refreshCliList();
-                    await refreshProviderList();
                   }
                 },
                 onToggleEnabled: async (nextEnabled, btn) => {
@@ -5408,7 +5403,7 @@
               activeProviderId,
               enabled: isRouted,
               models: availModels,
-              selectedModel,
+              desktopManagedModels: true,
               onSelectProvider: async (val, selectEl) => {
                 selectEl.disabled = true;
                 try {
@@ -5423,20 +5418,6 @@
                   await refreshDeepSeekDesktopCard();
                   await refreshProviderList();
                   await refreshProxyStatus();
-                }
-              },
-              onSelectModel: async (nextModel, selectEl) => {
-                selectEl.disabled = true;
-                try {
-                  await invoke("set_cli_tool_model", {
-                    toolId: "deepseek-desktop",
-                    model: nextModel,
-                  });
-                } catch (err) {
-                  alert(`切换模型失败: ${err}`);
-                } finally {
-                  await refreshDeepSeekDesktopCard();
-                  await refreshProviderList();
                 }
               },
               onToggleEnabled: async (nextEnabled, btn) => {
@@ -6322,9 +6303,17 @@
       };
       let discoveryHasRun = false;
       let discoveryBusy = false;
+      let discoveryManualRun = false;
+      let pendingManualDiscovery = false;
       let discoveryNoticeText = "";
       let discoveryNoticeMuted = false;
-      let discoveryReport = { auto_imported: [], candidates: [], dismissed_count: 0 };
+      let discoveryReport = {
+        auto_imported: [],
+        candidates: [],
+        dismissed_count: 0,
+        already_configured_count: 0,
+        diagnostics: { scanned_ports: 0, matched_ports: 0, scanned_sources: [] },
+      };
 
       async function refreshAllProviderConsumers() {
         await refreshProviderList();
@@ -6333,6 +6322,35 @@
         await refreshCodexDesktopCard();
         await refreshAntigravityDesktopCard();
         await refreshDeepSeekDesktopCard();
+      }
+
+      function renderDiscoveryDiagnostics(container) {
+        if (!discoveryManualRun) return;
+        const diag = discoveryReport.diagnostics || {};
+        const sources = Array.isArray(diag.scanned_sources) ? diag.scanned_sources : [];
+        const details = document.createElement("details");
+        details.style.marginTop = "6px";
+        details.style.fontSize = "12px";
+        details.style.color = "var(--ink-2)";
+        const summary = document.createElement("summary");
+        summary.style.cursor = "pointer";
+        summary.textContent = `扫描详情（探测本机端口 ${diag.scanned_ports || 0} 个 · 命中 ${diag.matched_ports || 0} 个 · 检测到配置/代理来源 ${sources.length} 项）`;
+        details.appendChild(summary);
+        const body = document.createElement("div");
+        body.style.marginTop = "6px";
+        body.style.padding = "8px 10px";
+        body.style.borderRadius = "8px";
+        body.style.background = "var(--well)";
+        body.style.border = "1px solid var(--rule)";
+        body.style.fontFamily = "var(--mono)";
+        body.style.fontSize = "11.5px";
+        body.style.whiteSpace = "pre-wrap";
+        body.style.wordBreak = "break-all";
+        body.textContent = sources.length
+          ? sources.join("\n")
+          : "未在常见本机端口或外部工具配置文件（~/.codemaker-hub、~/.cc-switch、~/.claude、~/.codex、~/.gemini、~/.dsh、~/.config/opencode、~/.openclaw、~/.agent-hub）中检测到有效上游配置。";
+        details.appendChild(body);
+        container.appendChild(details);
       }
 
       function renderProviderDiscoveryPanel() {
@@ -6358,7 +6376,12 @@
             showIgnoredBtn.style.fontSize = "12px";
             showIgnoredBtn.textContent = `查看已忽略的 ${discoveryReport.dismissed_count} 项`;
             showIgnoredBtn.onclick = () =>
-              runProviderDiscovery({ autoImport: false, includeDismissed: true, silent: false });
+              runProviderDiscovery({
+                autoImport: false,
+                includeDismissed: true,
+                includeConfigured: true,
+                silent: false,
+              });
             right.appendChild(showIgnoredBtn);
           }
           const closeBtn = document.createElement("button");
@@ -6369,6 +6392,7 @@
           closeBtn.textContent = "关闭";
           closeBtn.onclick = () => {
             discoveryNoticeText = "";
+            discoveryManualRun = false;
             renderProviderDiscoveryPanel();
           };
           right.appendChild(closeBtn);
@@ -6378,6 +6402,7 @@
 
         const candidates = discoveryReport.candidates || [];
         if (candidates.length === 0) {
+          renderDiscoveryDiagnostics(container);
           return;
         }
 
@@ -6389,10 +6414,18 @@
         const headLeft = document.createElement("div");
         const title = document.createElement("div");
         title.className = "discovery-title";
-        title.textContent = `发现 ${candidates.length} 个可导入的供应商`;
+        const newCount = candidates.filter((c) => !c.already_configured).length;
+        const cfgCount = candidates.length - newCount;
+        title.textContent =
+          newCount > 0 && cfgCount > 0
+            ? `发现 ${newCount} 个新来源 + ${cfgCount} 个已配置来源（可更新）`
+            : newCount > 0
+              ? `发现 ${newCount} 个可导入的供应商`
+              : `检测到 ${cfgCount} 个已配置来源（可勾选更新模型与协议）`;
         const sub = document.createElement("div");
         sub.className = "discovery-sub";
-        sub.textContent = "来自本机兼容代理端口、已有工具配置或环境变量；勾选后可一键导入（免鉴权本机代理会自动导入）。";
+        sub.textContent =
+          "来自本机兼容代理端口、中转工具（CodeMaker Hub / CC Switch 等）或 Agent 配置；勾选后可一键导入或原地更新。";
         headLeft.append(title, sub);
 
         const headActions = document.createElement("div");
@@ -6402,26 +6435,42 @@
         const importBtn = document.createElement("button");
         importBtn.type = "button";
         importBtn.className = "btn primary";
-        importBtn.textContent = "导入选中";
+        importBtn.textContent = cfgCount > 0 && newCount === 0 ? "更新选中" : "导入 / 更新选中";
 
-        const ignoreAllBtn = document.createElement("button");
-        ignoreAllBtn.type = "button";
-        ignoreAllBtn.className = "btn quiet";
-        ignoreAllBtn.textContent = "忽略全部";
-        ignoreAllBtn.onclick = async () => {
-          for (const c of candidates) {
-            await invoke("dismiss_discovered_provider", { fingerprint: c.fingerprint }).catch(() => {});
-          }
-          discoveryReport = {
-            ...discoveryReport,
-            candidates: [],
-            dismissed_count: (discoveryReport.dismissed_count || 0) + candidates.length,
+        const dismissableCandidates = candidates.filter((c) => !c.already_configured);
+        if (dismissableCandidates.length > 0) {
+          const ignoreAllBtn = document.createElement("button");
+          ignoreAllBtn.type = "button";
+          ignoreAllBtn.className = "btn quiet";
+          ignoreAllBtn.textContent = "忽略全部新项";
+          ignoreAllBtn.onclick = async () => {
+            for (const c of dismissableCandidates) {
+              await invoke("dismiss_discovered_provider", { fingerprint: c.fingerprint }).catch(
+                () => {}
+              );
+            }
+            discoveryReport = {
+              ...discoveryReport,
+              candidates: candidates.filter((c) => c.already_configured),
+              dismissed_count:
+                (discoveryReport.dismissed_count || 0) + dismissableCandidates.length,
+            };
+            discoveryNoticeText = "";
+            renderProviderDiscoveryPanel();
           };
-          discoveryNoticeText = "";
-          renderProviderDiscoveryPanel();
-        };
-
-        headActions.append(importBtn, ignoreAllBtn);
+          headActions.append(importBtn, ignoreAllBtn);
+        } else {
+          const hideBtn = document.createElement("button");
+          hideBtn.type = "button";
+          hideBtn.className = "btn quiet";
+          hideBtn.textContent = "收起";
+          hideBtn.onclick = () => {
+            discoveryReport = { ...discoveryReport, candidates: [] };
+            discoveryManualRun = false;
+            renderProviderDiscoveryPanel();
+          };
+          headActions.append(importBtn, hideBtn);
+        }
         head.append(headLeft, headActions);
         panel.appendChild(head);
 
@@ -6438,7 +6487,7 @@
 
           const cb = document.createElement("input");
           cb.type = "checkbox";
-          cb.checked = !cand.requires_api_key;
+          cb.checked = !cand.requires_api_key && !cand.already_configured;
           main.appendChild(cb);
 
           const info = document.createElement("div");
@@ -6461,7 +6510,12 @@
             protoBadge.textContent = PROTOCOL_LABEL[cand.protocol];
             rowTitle.appendChild(protoBadge);
           }
-          if (cand.dismissed) {
+          if (cand.already_configured) {
+            const cfgBadge = document.createElement("span");
+            cfgBadge.className = "cat-badge aggregator";
+            cfgBadge.textContent = "已配置 · 勾选可更新覆盖";
+            rowTitle.appendChild(cfgBadge);
+          } else if (cand.dismissed) {
             const dBadge = document.createElement("span");
             dBadge.className = "cat-badge";
             dBadge.textContent = "此前已忽略";
@@ -6475,7 +6529,7 @@
           meta.textContent =
             `${cand.source_label} · ${cand.base_url}` +
             (cand.model ? ` · 模型 ${cand.model}` : "") +
-            (modelCount > 1 ? ` · 共 ${modelCount} 个模型` : "");
+            (modelCount > 0 ? ` · 共 ${modelCount} 个模型` : "");
           info.appendChild(meta);
 
           let keyInput = null;
@@ -6496,22 +6550,29 @@
           main.appendChild(info);
           row.appendChild(main);
 
-          const dismissBtn = document.createElement("button");
-          dismissBtn.type = "button";
-          dismissBtn.className = "btn quiet";
-          dismissBtn.style.padding = "4px 9px";
-          dismissBtn.style.fontSize = "12px";
-          dismissBtn.textContent = "忽略";
-          dismissBtn.onclick = async () => {
-            await invoke("dismiss_discovered_provider", { fingerprint: cand.fingerprint }).catch(() => {});
-            discoveryReport = {
-              ...discoveryReport,
-              candidates: discoveryReport.candidates.filter((c) => c.fingerprint !== cand.fingerprint),
-              dismissed_count: (discoveryReport.dismissed_count || 0) + (cand.dismissed ? 0 : 1),
+          if (!cand.already_configured) {
+            const dismissBtn = document.createElement("button");
+            dismissBtn.type = "button";
+            dismissBtn.className = "btn quiet";
+            dismissBtn.style.padding = "4px 9px";
+            dismissBtn.style.fontSize = "12px";
+            dismissBtn.textContent = "忽略";
+            dismissBtn.onclick = async () => {
+              await invoke("dismiss_discovered_provider", { fingerprint: cand.fingerprint }).catch(
+                () => {}
+              );
+              discoveryReport = {
+                ...discoveryReport,
+                candidates: discoveryReport.candidates.filter(
+                  (c) => c.fingerprint !== cand.fingerprint
+                ),
+                dismissed_count:
+                  (discoveryReport.dismissed_count || 0) + (cand.dismissed ? 0 : 1),
+              };
+              renderProviderDiscoveryPanel();
             };
-            renderProviderDiscoveryPanel();
-          };
-          row.appendChild(dismissBtn);
+            row.appendChild(dismissBtn);
+          }
 
           list.appendChild(row);
           rowControls.push({ cand, cb, keyInput });
@@ -6519,13 +6580,15 @@
 
         importBtn.onclick = async () => {
           const inputs = [];
+          let overwriteExisting = false;
           for (const { cand, cb, keyInput } of rowControls) {
             if (!cb.checked) continue;
-            const key = keyInput ? keyInput.value.trim() : (cand.api_key || "");
+            const key = keyInput ? keyInput.value.trim() : cand.api_key || "";
             if (cand.requires_api_key && !key) {
               alert(`请先为「${cand.name}」填写 API Key，或取消勾选。`);
               return;
             }
+            if (cand.already_configured) overwriteExisting = true;
             inputs.push({
               name: cand.name,
               base_url: cand.base_url,
@@ -6545,13 +6608,16 @@
             });
           }
           if (inputs.length === 0) {
-            alert("请先勾选至少一个要导入的供应商。");
+            alert("请先勾选至少一个要导入或更新的供应商。");
             return;
           }
           importBtn.disabled = true;
-          importBtn.textContent = "导入中…";
+          importBtn.textContent = "处理中…";
           try {
-            const imported = await invoke("import_discovered_providers", { inputs });
+            const imported = await invoke("import_discovered_providers", {
+              inputs,
+              overwriteExisting,
+            });
             const importedUrls = new Set(inputs.map((i) => i.base_url));
             discoveryReport = {
               ...discoveryReport,
@@ -6559,7 +6625,7 @@
             };
             discoveryNoticeMuted = false;
             discoveryNoticeText = imported.length
-              ? `已成功导入 ${imported.length} 个供应商：${imported.map((p) => p.name).join("、")}`
+              ? `已成功导入/更新 ${imported.length} 个供应商：${imported.map((p) => p.name).join("、")}`
               : "所选供应商已在列表中，无需重复导入。";
             renderProviderDiscoveryPanel();
             await refreshAllProviderConsumers();
@@ -6567,22 +6633,28 @@
             alert(`导入失败: ${err}`);
           } finally {
             importBtn.disabled = false;
-            importBtn.textContent = "导入选中";
+            importBtn.textContent = cfgCount > 0 && newCount === 0 ? "更新选中" : "导入 / 更新选中";
           }
         };
 
         panel.appendChild(list);
+        renderDiscoveryDiagnostics(panel);
         container.appendChild(panel);
       }
 
       async function runProviderDiscovery({
         autoImport = true,
         includeDismissed = false,
+        includeConfigured = false,
         silent = false,
       } = {}) {
-        if (discoveryBusy) return;
+        if (discoveryBusy) {
+          if (!silent) pendingManualDiscovery = true;
+          return;
+        }
         discoveryBusy = true;
         discoveryHasRun = true;
+        if (!silent) discoveryManualRun = true;
         const btn = document.getElementById("discover-providers-btn");
         if (btn && !silent) {
           btn.disabled = true;
@@ -6593,8 +6665,15 @@
           const report = await invoke("discover_providers", {
             autoImport,
             includeDismissed,
+            includeConfigured,
           });
-          discoveryReport = report || { auto_imported: [], candidates: [], dismissed_count: 0 };
+          discoveryReport = report || {
+            auto_imported: [],
+            candidates: [],
+            dismissed_count: 0,
+            already_configured_count: 0,
+            diagnostics: { scanned_ports: 0, matched_ports: 0, scanned_sources: [] },
+          };
           const autoCount = (discoveryReport.auto_imported || []).length;
           const candCount = (discoveryReport.candidates || []).length;
           if (autoCount > 0) {
@@ -6606,7 +6685,7 @@
             discoveryNoticeText =
               discoveryReport.dismissed_count > 0
                 ? `未发现新的供应商（另有 ${discoveryReport.dismissed_count} 个此前已忽略的来源）。`
-                : "未发现新的本机代理或外部工具配置。";
+                : "未发现新的本机代理或外部工具配置（可展开下方扫描详情查看已检测范围）。";
           } else if (candCount > 0 && !autoCount && !silent) {
             discoveryNoticeText = "";
           }
@@ -6624,24 +6703,41 @@
             const label = btn.querySelector("span");
             if (label) label.textContent = "自动发现";
           }
+          if (pendingManualDiscovery) {
+            pendingManualDiscovery = false;
+            runProviderDiscovery({
+              autoImport: true,
+              includeDismissed: true,
+              includeConfigured: true,
+              silent: false,
+            });
+          }
         }
       }
 
       const discoverProvidersBtn = document.getElementById("discover-providers-btn");
       if (discoverProvidersBtn) {
         discoverProvidersBtn.onclick = () =>
-          runProviderDiscovery({ autoImport: true, includeDismissed: false, silent: false });
+          runProviderDiscovery({
+            autoImport: true,
+            includeDismissed: true,
+            includeConfigured: true,
+            silent: false,
+          });
       }
       listen("providers-discovered", async (event) => {
         const report = event.payload;
         if (!report) return;
         discoveryHasRun = true;
-        discoveryReport = report;
         const autoCount = (report.auto_imported || []).length;
         if (autoCount > 0) {
           discoveryNoticeMuted = false;
           discoveryNoticeText = `已自动发现并导入 ${autoCount} 个本机兼容代理：${report.auto_imported.map((p) => p.name).join("、")}`;
           await refreshAllProviderConsumers();
+        }
+        // Do not overwrite an active manual discovery view with a late background event.
+        if (!discoveryManualRun) {
+          discoveryReport = report;
         }
         renderProviderDiscoveryPanel();
       });
@@ -6746,7 +6842,7 @@
           actions.appendChild(editBtn);
 
           const deleteBtn = uiButton("删除", "i-trash", "btn danger");
-          deleteBtn.onclick = () => deleteProvider(provider);
+          deleteBtn.onclick = () => deleteProvider(provider, consumers);
           actions.appendChild(deleteBtn);
 
           top.appendChild(actions);
@@ -6756,10 +6852,15 @@
         }
       }
 
-      async function deleteProvider(provider) {
-        if (!confirm(`确定要删除供应商「${provider.name}」吗？`)) return;
+      async function deleteProvider(provider, consumers = []) {
+        const activeList = Array.isArray(consumers) ? consumers : [];
+        const promptText =
+          activeList.length > 0
+            ? `供应商「${provider.name}」当前正被 ${activeList.map((c) => c.label).join("、")} 使用。\n删除后将自动关闭这些工具的代理并恢复官方默认配置，确定要删除吗？`
+            : `确定要删除供应商「${provider.name}」吗？`;
+        if (!confirm(promptText)) return;
         try {
-          await invoke("delete_provider", { id: provider.id });
+          await invoke("delete_provider", { id: provider.id, force: activeList.length > 0 });
           await refreshProviderList();
           await refreshCliList();
           await refreshClaudeDesktopCard();

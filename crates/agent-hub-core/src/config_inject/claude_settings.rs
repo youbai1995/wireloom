@@ -289,15 +289,36 @@ pub fn inject_claude_settings(config_file: &Path, provider: &ProviderConfig) -> 
     Ok(())
 }
 
+/// Returns `true` when `root` appears to be configured by WireLoom rather than
+/// an external tool (such as CodeMaker Hub, CC Switch, or a user's manual
+/// Anthropic relay), so `remove_claude_settings` never wipes another tool's
+/// active gateway configuration.
+fn is_wireloom_claude_settings(root: &Value) -> bool {
+    let token = root
+        .pointer("/env/ANTHROPIC_AUTH_TOKEN")
+        .and_then(Value::as_str)
+        .map(str::trim);
+    if matches!(token, Some("agent-hub-managed" | "wireloom-managed")) {
+        return true;
+    }
+    root.get("modelPicker").is_some_and(is_our_model_picker)
+}
+
 /// Removes the keys we manage, restoring the file to however it looked
 /// before agent-hub touched it (best-effort — clears our keys rather than
 /// full byte-for-byte restore; use the timestamped backup for that).
+///
+/// Leaves the file untouched if its active `ANTHROPIC_AUTH_TOKEN` /
+/// `modelPicker` belongs to another tool (e.g. CodeMaker Hub or CC Switch).
 pub fn remove_claude_settings(config_file: &Path) -> anyhow::Result<()> {
     if !config_file.exists() {
         return Ok(());
     }
     let raw = std::fs::read_to_string(config_file)?;
     let mut root: Value = serde_json::from_str(&raw)?;
+    if !is_wireloom_claude_settings(&root) {
+        return Ok(());
+    }
     if let Some(root_obj) = root.as_object_mut() {
         root_obj.remove("model");
         if root_obj
@@ -394,6 +415,28 @@ mod tests {
             .is_none());
         assert_eq!(root["model"], "test-model");
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn remove_leaves_third_party_or_codemaker_settings_untouched() {
+        let path = std::env::temp_dir().join(format!(
+            "agent-hub-test-claude-preserve-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let original = json!({
+            "model": "deepseek-flash[1m]",
+            "env": {
+                "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721",
+                "ANTHROPIC_AUTH_TOKEN": "codemaker-managed"
+            }
+        });
+        fs::write(&path, serde_json::to_string_pretty(&original).unwrap()).unwrap();
+
+        remove_claude_settings(&path).unwrap();
+
+        let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after, original);
+        let _ = fs::remove_file(&path);
     }
 
     #[test]

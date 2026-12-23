@@ -52,10 +52,12 @@ const WELL_KNOWN_LOCAL_PORTS: &[(u16, &str)] = &[
     (15721, "CodeMaker Hub"),
 ];
 
-/// Timeout for each local loopback probe request. Loopback TCP responds in
-/// <5ms when alive or refuses immediately when closed; 650ms gives busy local
-/// proxies plenty of headroom while keeping a full scan sub-second.
-const LOCAL_PROBE_TIMEOUT: Duration = Duration::from_millis(650);
+/// Timeout for each local loopback probe request. Loopback TCP refuses
+/// closed ports in <1ms (`connect_timeout = 300ms`), while live local proxies
+/// like CodeMaker Hub / LiteLLM may fetch their upstream model catalog over the
+/// network (~400ms–2500ms). A 3s total timeout costs zero latency on closed
+/// ports while ensuring real local proxies never time out mid-catalog.
+const LOCAL_PROBE_TIMEOUT: Duration = Duration::from_millis(3000);
 
 /// Max concurrent loopback probes so we never spike local sockets.
 const MAX_CONCURRENT_PROBES: usize = 16;
@@ -139,16 +141,32 @@ impl DiscoveredProvider {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DiscoveryDiagnostics {
+    pub scanned_ports: usize,
+    pub matched_ports: usize,
+    #[serde(default)]
+    pub scanned_sources: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DiscoveryReport {
     /// Providers automatically imported during this scan (hybrid mode:
     /// auth-free local proxies returning a live `/models` catalog + valid
     /// `providers.d/*.json` drop-ins).
     pub auto_imported: Vec<ProviderProfile>,
-    /// Remaining discovered providers awaiting user review / one-click import.
+    /// Remaining discovered providers awaiting user review / one-click import
+    /// (and, when `include_configured` is true, already-configured sources so
+    /// the user can inspect or upgrade them in place).
     pub candidates: Vec<DiscoveredProvider>,
     /// Number of discovered sources currently hidden because the user
     /// previously dismissed or deleted them.
     pub dismissed_count: usize,
+    /// Number of discovered sources matching an already-configured provider.
+    #[serde(default)]
+    pub already_configured_count: usize,
+    /// Human-readable scan diagnostics for troubleshooting on any device.
+    #[serde(default)]
+    pub diagnostics: DiscoveryDiagnostics,
 }
 
 #[derive(Debug, Clone)]
@@ -161,11 +179,16 @@ pub struct DiscoveryOptions {
     /// When true, includes previously dismissed items in `report.candidates`
     /// (still never auto-importing them).
     pub include_dismissed: bool,
+    /// When true (manual "自动发现" button), also returns sources whose
+    /// `base_url` already exists in `providers.json` (flagged with
+    /// `already_configured = true`) so the user can see them or upgrade them
+    /// in place.
+    pub include_configured: bool,
     /// Enable Layer 1 (local TCP LISTEN port protocol probe).
     pub scan_local_ports: bool,
     /// Enable Layer 2 (existing CLI/GUI tool configs & env vars).
     pub scan_tool_configs: bool,
-    /// Enable Layer 3 (`~/.agent-hub/providers.d/*.json`).
+    /// Enable Layer 3 (`~/.wireloom/providers.d/*.json`).
     pub scan_dropin_dir: bool,
 }
 
@@ -175,6 +198,7 @@ impl Default for DiscoveryOptions {
             self_proxy_port: None,
             auto_import: true,
             include_dismissed: false,
+            include_configured: false,
             scan_local_ports: true,
             scan_tool_configs: true,
             scan_dropin_dir: true,
@@ -250,10 +274,17 @@ async fn discover_in_env(
 
     if options.scan_dropin_dir {
         raw_candidates.extend(scan_dropin_dir(agent_hub_dir, &self_ports));
+        // Also scan legacy `~/.agent-hub/providers.d/` read-only if WireLoom
+        // uses a distinct `~/.wireloom/` directory.
+        let legacy_dir = user_home.join(crate::LEGACY_HOME_DIR_NAME);
+        if legacy_dir != agent_hub_dir {
+            raw_candidates.extend(scan_dropin_dir(&legacy_dir, &self_ports));
+        }
     }
 
     if options.scan_tool_configs {
         raw_candidates.extend(scan_tool_configs(
+            agent_hub_dir,
             user_home,
             app_data_dir,
             env_map,
@@ -261,7 +292,25 @@ async fn discover_in_env(
         ));
     }
 
+    // Track live listening local ports + process names for Layer 1 probing AND
+    // loopback TCP liveness/naming enrichment.
+    let mut live_port_procs: HashMap<u16, Option<String>> = HashMap::new();
+    for lp in &enumerated_ports {
+        if !is_skipped_port(lp.port, &self_ports) {
+            live_port_procs
+                .entry(lp.port)
+                .and_modify(|existing| {
+                    if existing.is_none() && lp.process_name.is_some() {
+                        *existing = lp.process_name.clone();
+                    }
+                })
+                .or_insert_with(|| lp.process_name.clone());
+        }
+    }
+
     // Layer 1: live loopback TCP port probing.
+    let mut scanned_ports = 0usize;
+    let mut matched_ports = 0usize;
     if options.scan_local_ports {
         let mut port_map: BTreeMap<u16, Option<String>> = BTreeMap::new();
         for lp in enumerated_ports {
@@ -294,8 +343,23 @@ async fn discover_in_env(
             }
         }
 
+        scanned_ports = port_map.len();
         let probed = probe_local_ports(port_map).await;
+        matched_ports = probed.len();
         raw_candidates.extend(probed);
+    }
+
+    let mut scanned_sources: Vec<String> = Vec::new();
+    for raw in &raw_candidates {
+        let summary = format!(
+            "{} -> {} ({} 模型)",
+            raw.source_label,
+            raw.base_url,
+            raw.models.len()
+        );
+        if scanned_sources.len() < 24 && !scanned_sources.contains(&summary) {
+            scanned_sources.push(summary);
+        }
     }
 
     // Merge candidates sharing the same normalized base_url fingerprint.
@@ -310,18 +374,64 @@ async fn discover_in_env(
     // they didn't specify models yet.
     enrich_dropin_loopback_models(&mut merged).await;
 
+    // When local port probing is active, verify actual TCP liveness for
+    // loopback Layer 2 (`ToolConfig` / `EnvVar`) entries:
+    // - If the local port IS alive on TCP (even if `/v1/models` returned 404
+    //   like CodeMaker Hub with `modelsEndpointFilterEnabled: true`), KEEP it
+    //   and upgrade its display name using the live process name when generic!
+    // - Only drop a loopback entry when its TCP port is genuinely dead (not
+    //   listening at all) and no models were discovered from disk.
+    if options.scan_local_ports {
+        let mut alive_merged = Vec::with_capacity(merged.len());
+        for mut cand in merged {
+            if matches!(cand.kind, DiscoveryKind::ToolConfig | DiscoveryKind::EnvVar)
+                && is_loopback_url(&cand.base_url)
+            {
+                let port = extract_url_port(&cand.base_url);
+                let tcp_alive = match port {
+                    Some(p) if live_port_procs.contains_key(&p) => true,
+                    Some(p) => is_loopback_port_open(p).await,
+                    None => false,
+                };
+                if !tcp_alive && cand.models.is_empty() {
+                    continue;
+                }
+                if tcp_alive {
+                    if let Some(p) = port {
+                        if let Some(Some(proc_name)) = live_port_procs.get(&p) {
+                            if !is_blacklisted_process(proc_name)
+                                && (cand.name.starts_with("Claude Code (")
+                                    || cand.name.starts_with("环境配置 (")
+                                    || cand.name.starts_with("Antigravity ("))
+                            {
+                                cand.name = friendly_local_name(p, Some(proc_name));
+                            }
+                        }
+                    }
+                }
+            }
+            alive_merged.push(cand);
+        }
+        merged = alive_merged;
+    }
+
     let existing_fps = existing_provider_fingerprints_in(agent_hub_dir)?;
     let dismissed_fps = dismissed_discovery_set_in(agent_hub_dir)?;
 
     let mut auto_inputs: Vec<ProviderInput> = Vec::new();
     let mut visible_candidates: Vec<DiscoveredProvider> = Vec::new();
     let mut dismissed_count = 0usize;
+    let mut already_configured_count = 0usize;
 
     for mut cand in merged {
         cand.already_configured = existing_fps.contains(&cand.fingerprint);
         cand.dismissed = dismissed_fps.contains(&cand.fingerprint);
 
         if cand.already_configured {
+            already_configured_count += 1;
+            if options.include_configured {
+                visible_candidates.push(cand);
+            }
             continue;
         }
         if cand.dismissed {
@@ -339,15 +449,16 @@ async fn discover_in_env(
     }
 
     let auto_imported = if !auto_inputs.is_empty() {
-        import_discovered_providers_in(agent_hub_dir, auto_inputs)?
+        import_discovered_providers_in(agent_hub_dir, auto_inputs, false)?
     } else {
         Vec::new()
     };
 
-    // Sort candidates: local proxies first, then tool configs, then env vars, then drop-ins.
+    // Sort candidates: new items before already-configured items, then by kind & name.
     visible_candidates.sort_by(|a, b| {
-        kind_rank(a.kind)
-            .cmp(&kind_rank(b.kind))
+        a.already_configured
+            .cmp(&b.already_configured)
+            .then_with(|| kind_rank(a.kind).cmp(&kind_rank(b.kind)))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
 
@@ -355,6 +466,12 @@ async fn discover_in_env(
         auto_imported,
         candidates: visible_candidates,
         dismissed_count,
+        already_configured_count,
+        diagnostics: DiscoveryDiagnostics {
+            scanned_ports,
+            matched_ports,
+            scanned_sources,
+        },
     })
 }
 
@@ -433,7 +550,7 @@ fn is_blacklisted_process(name: &str) -> bool {
         .to_ascii_lowercase()
         .trim_end_matches(".exe")
         .to_string();
-    matches!(
+    if matches!(
         base.as_str(),
         "system"
             | "idle"
@@ -451,8 +568,45 @@ fn is_blacklisted_process(name: &str) -> bool {
             | "dllhost"
             | "taskhostw"
             | "runtimebroker"
+            | "wudfhost"
+            // WireLoom itself and peer local gateway/agent clients (consumers, never upstream providers)
             | "wireloom"
             | "agent-hub-gui"
+            | "antigravity"
+            | "claude"
+            | "chatgpt"
+            | "codex"
+            | "cursor"
+            | "windsurf"
+            | "trae"
+            | "code"
+            | "code-insiders"
+            | "codium"
+            | "deepseek"
+            | "deepseek harness"
+            | "deepseek-harness"
+            | "opencode"
+            | "openclaw"
+            | "zed"
+            | "fleet"
+            | "sublime_text"
+            | "idea"
+            | "idea64"
+            | "pycharm"
+            | "pycharm64"
+            | "goland"
+            | "goland64"
+            | "webstorm"
+            | "webstorm64"
+            | "rider"
+            | "rider64"
+            | "clion"
+            | "clion64"
+            | "datagrip"
+            | "datagrip64"
+            | "devenv"
+            | "xcode"
+            | "electron"
             | "sshd"
             | "ssh"
             | "postgres"
@@ -470,6 +624,8 @@ fn is_blacklisted_process(name: &str) -> bool {
             | "wechat"
             | "weixin"
             | "popo"
+            | "mypopo"
+            | "popomeeting"
             | "slack"
             | "discord"
             | "teams"
@@ -477,18 +633,70 @@ fn is_blacklisted_process(name: &str) -> bool {
             | "spotify"
             | "steam"
             | "steamwebhelper"
-            | "clash-verge"
-            | "mihomo"
-            | "v2ray"
-            | "xray"
-            | "sing-box"
             | "controlcenter"
             | "rapportd"
             | "airplayxpchelper"
             | "cupsd"
-            | "mDNSResponder"
             | "mdnsresponder"
-    )
+    ) {
+        return true;
+    }
+    // Substring matches for variant binary names (e.g. `magpie-windows-amd64`,
+    // `language_server`, `FlClash`, `codemaker-agent-x86_64-win`, `agent-client`).
+    const SUBSTRINGS: &[&str] = &[
+        "antigravity",
+        "language_server",
+        "language-server",
+        "lsp-server",
+        "codemaker-agent",
+        "agent-client",
+        "deepseek harness",
+        "deepseek-harness",
+        "magpie",
+        "clash",
+        "v2ray",
+        "xray",
+        "sing-box",
+        "openvpn",
+        "wireguard",
+        "tailscale",
+        "popo",
+        "wechat",
+        "weixin",
+        "dingtalk",
+        "feishu",
+        "lark",
+        "mumu",
+        "gameviewer",
+        "applemobiledevice",
+    ];
+    SUBSTRINGS.iter().any(|needle| base.contains(needle))
+}
+
+fn is_known_llm_proxy_process_or_port(port: u16, process_name: Option<&str>) -> bool {
+    if WELL_KNOWN_LOCAL_PORTS.iter().any(|(p, _)| *p == port) {
+        return true;
+    }
+    let Some(raw) = process_name.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let clean = raw.to_ascii_lowercase();
+    const KNOWN_PROXIES: &[&str] = &[
+        "codemaker-hub",
+        "ollama",
+        "lm-studio",
+        "lmstudio",
+        "litellm",
+        "vllm",
+        "sglang",
+        "llama-server",
+        "llama_server",
+        "cliproxy",
+        "claude-code-router",
+        "new-api",
+        "one-api",
+    ];
+    KNOWN_PROXIES.iter().any(|k| clean.contains(k))
 }
 
 #[cfg(target_os = "windows")]
@@ -757,9 +965,17 @@ async fn probe_single_local_port(
         }
 
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            // Never flag random OS ephemeral ports (>= 49152) from unknown apps
+            // as auth-required LLM proxies — IDEs and desktop apps routinely
+            // bind ephemeral internal RPC ports that answer 401.
             let text = resp.text().await.unwrap_or_default();
-            if looks_like_llm_auth_error(&text) && auth_required_url.is_none() {
-                auth_required_url = Some(base_url);
+            let known = is_known_llm_proxy_process_or_port(port, process_name);
+            if (known && looks_like_llm_auth_error(&text))
+                || (port < 49152 && looks_like_strict_llm_auth_error(&text))
+            {
+                if auth_required_url.is_none() {
+                    auth_required_url = Some(base_url);
+                }
             }
         }
     }
@@ -788,6 +1004,52 @@ fn looks_like_llm_auth_error(body: &str) -> bool {
         }
     }
     false
+}
+
+/// Stricter check used for unknown processes returning 401/403: requires an
+/// OpenAI/Anthropic-shaped error object (`{"error": {"type"|"code": ...}}`)
+/// rather than a generic `{"error": "unauthorized"}` from an unrelated app.
+fn looks_like_strict_llm_auth_error(body: &str) -> bool {
+    let trimmed = body.trim();
+    if trimmed.is_empty() || trimmed.starts_with('<') {
+        return false;
+    }
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return false;
+    };
+    let Some(err_obj) = val.get("error").and_then(serde_json::Value::as_object) else {
+        return false;
+    };
+    let err_type = err_obj
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let err_code = err_obj
+        .get("code")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let err_msg = err_obj
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        err_type.as_str(),
+        "authentication_error"
+            | "invalid_api_key"
+            | "invalid_request_error"
+            | "permission_error"
+            | "openai_error"
+    ) || matches!(
+        err_code.as_str(),
+        "invalid_api_key" | "missing_api_key" | "authentication_error"
+    ) || err_msg.contains("api key")
+        || err_msg.contains("api_key")
+        || err_msg.contains("x-api-key")
+        || err_msg.contains("openai")
+        || err_msg.contains("anthropic")
 }
 
 fn friendly_local_name(port: u16, process_name: Option<&str>) -> String {
@@ -891,22 +1153,599 @@ fn build_local_proxy_candidate(
 // ---------------------------------------------------------------------------
 
 fn scan_tool_configs(
+    agent_hub_dir: &Path,
     user_home: &Path,
     app_data_dir: Option<&Path>,
     env_map: &HashMap<String, String>,
     self_ports: &HashSet<u16>,
 ) -> Vec<DiscoveredProvider> {
     let mut out = Vec::new();
+    // 1. Relay / provider-manager hubs (highest Layer 2 authority)
+    out.extend(scan_codemaker_hub(user_home, self_ports));
+    out.extend(scan_cc_switch(user_home, self_ports));
+    out.extend(scan_legacy_agent_hub(agent_hub_dir, user_home, self_ports));
+    out.extend(scan_claude_code_router(user_home, self_ports));
+    // 2. Agent configs (CLI & desktop tools)
     if let Some(c) = scan_claude_settings(user_home, self_ports) {
         out.push(c);
     }
     out.extend(scan_codex_config(user_home, env_map, self_ports));
     out.extend(scan_antigravity_settings(user_home, self_ports));
     out.extend(scan_deepseek_harness(user_home, app_data_dir, self_ports));
-    out.extend(scan_cc_switch(user_home, self_ports));
-    out.extend(scan_claude_code_router(user_home, self_ports));
     out.extend(scan_opencode(user_home, self_ports));
+    out.extend(scan_openclaw(user_home, self_ports));
     out.extend(scan_env_vars(env_map, self_ports));
+    out
+}
+
+/// Reads models + metadata from a Codex `model_catalog_json` file (such as
+/// `~/.codex/codemaker-models.json`), ignoring WireLoom's own
+/// `agent-hub-models.json`.
+fn read_codex_catalog_models(catalog_path: &Path) -> (Vec<String>, BTreeMap<String, ModelMetadata>) {
+    if catalog_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("agent-hub-models.json"))
+    {
+        return (Vec::new(), BTreeMap::new());
+    }
+    let Ok(raw) = std::fs::read_to_string(catalog_path) else {
+        return (Vec::new(), BTreeMap::new());
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return (Vec::new(), BTreeMap::new());
+    };
+    let Some(arr) = val.get("models").and_then(serde_json::Value::as_array) else {
+        return (Vec::new(), BTreeMap::new());
+    };
+    let mut models = Vec::new();
+    let mut meta = BTreeMap::new();
+    for entry in arr {
+        let Some(slug) = entry
+            .get("slug")
+            .or_else(|| entry.get("id"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let ctx = entry
+            .get("context_window")
+            .or_else(|| entry.get("max_context_window"))
+            .and_then(serde_json::Value::as_u64);
+        let is_1m = ctx.is_some_and(|c| c >= 1_000_000);
+        let (bare, already_1m) = crate::desktop_apps::claude_desktop_models::strip_one_m(slug);
+        let id = if is_1m || already_1m {
+            format!("{bare}[1m]")
+        } else {
+            bare.to_string()
+        };
+        if !models.iter().any(|m| m == &id) {
+            models.push(id.clone());
+        }
+        let display_name = entry
+            .get("display_name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != bare && *s != id)
+            .map(str::to_string);
+        if ctx.is_some() || display_name.is_some() {
+            meta.insert(
+                id,
+                ModelMetadata {
+                    display_name,
+                    context_length: ctx,
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    (models, meta)
+}
+
+fn open_sqlite_readonly(path: &Path) -> Option<rusqlite::Connection> {
+    if let Ok(conn) =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    {
+        let _ = conn.busy_timeout(Duration::from_millis(500));
+        return Some(conn);
+    }
+    let uri = format!(
+        "file:{}?mode=ro&immutable=1",
+        path.to_string_lossy().replace('\\', "/")
+    );
+    rusqlite::Connection::open_with_flags(
+        uri,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )
+    .ok()
+}
+
+/// Scans `~/.codemaker-hub/codemaker-hub.db` and `~/.codemaker-hub/proxy.port`
+/// so CodeMaker Hub's local proxy and full model catalog are discovered even
+/// when CodeMaker Hub enables `modelsEndpointFilterEnabled` (causing
+/// `/v1/models` to return HTTP 404 `not_available`).
+fn scan_codemaker_hub(user_home: &Path, self_ports: &HashSet<u16>) -> Vec<DiscoveredProvider> {
+    let cm_dir = user_home.join(".codemaker-hub");
+    if !cm_dir.is_dir() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+
+    // 1. Read `~/.codemaker-hub/codemaker-hub.db` read-only.
+    let db_path = cm_dir.join("codemaker-hub.db");
+    if db_path.is_file() {
+        if let Some(conn) = open_sqlite_readonly(&db_path) {
+            if let Ok(mut stmt) =
+                conn.prepare("SELECT name, app_type, settings_config FROM providers")
+            {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0).unwrap_or_default(),
+                        r.get::<_, String>(1).unwrap_or_default(),
+                        r.get::<_, String>(2).unwrap_or_default(),
+                    ))
+                }) {
+                    for row in rows.flatten() {
+                        let (name, app_type, cfg_raw) = row;
+                        let Ok(val) = serde_json::from_str::<serde_json::Value>(&cfg_raw) else {
+                            continue;
+                        };
+                        let app_up = app_type.trim().to_ascii_uppercase();
+                        if app_up == "HARNESS" {
+                            if let Some(base_url) = val
+                                .get("baseURL")
+                                .or_else(|| val.get("baseUrl"))
+                                .or_else(|| val.get("base_url"))
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| is_valid_http_url(s) && !is_wireloom_url(s, self_ports))
+                            {
+                                let mut models = Vec::new();
+                                let mut model_meta = BTreeMap::new();
+                                if let Some(arr) =
+                                    val.get("models").and_then(serde_json::Value::as_array)
+                                {
+                                    for item in arr {
+                                        if let Some(raw_id) = item
+                                            .get("id")
+                                            .and_then(serde_json::Value::as_str)
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty())
+                                        {
+                                            let ctx = item
+                                                .get("contextWindow")
+                                                .or_else(|| item.get("context_window"))
+                                                .and_then(serde_json::Value::as_u64);
+                                            let max_out = item
+                                                .get("maxTokens")
+                                                .or_else(|| item.get("max_output_tokens"))
+                                                .and_then(serde_json::Value::as_u64);
+                                            let (bare, already_1m) =
+                                                crate::desktop_apps::claude_desktop_models::strip_one_m(
+                                                    raw_id,
+                                                );
+                                            let id = if ctx.is_some_and(|c| c >= 1_000_000)
+                                                || already_1m
+                                            {
+                                                format!("{bare}[1m]")
+                                            } else {
+                                                bare.to_string()
+                                            };
+                                            if !models.iter().any(|m| m == &id) {
+                                                models.push(id.clone());
+                                            }
+                                            let display_name = item
+                                                .get("name")
+                                                .and_then(serde_json::Value::as_str)
+                                                .map(str::trim)
+                                                .filter(|s| !s.is_empty() && *s != bare && *s != id)
+                                                .map(str::to_string);
+                                            if ctx.is_some()
+                                                || max_out.is_some()
+                                                || display_name.is_some()
+                                            {
+                                                model_meta.insert(
+                                                    id,
+                                                    ModelMetadata {
+                                                        display_name,
+                                                        context_length: ctx,
+                                                        max_output_tokens: max_out,
+                                                        ..Default::default()
+                                                    },
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                                let default_model = val
+                                    .get("defaultModel")
+                                    .and_then(serde_json::Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string)
+                                    .or_else(|| models.first().cloned())
+                                    .unwrap_or_default();
+                                let display = if name.eq_ignore_ascii_case("codemaker") {
+                                    "CodeMaker 本地代理".to_string()
+                                } else if !name.trim().is_empty() {
+                                    name.clone()
+                                } else {
+                                    format!("CodeMaker Hub ({})", host_label(base_url))
+                                };
+                                out.push(DiscoveredProvider {
+                                    fingerprint: normalize_base_url_key(base_url),
+                                    kind: DiscoveryKind::ToolConfig,
+                                    source_label: "CodeMaker Hub (~/.codemaker-hub/codemaker-hub.db)"
+                                        .to_string(),
+                                    name: display,
+                                    base_url: base_url.to_string(),
+                                    api_key: if is_loopback_url(base_url) {
+                                        "codemaker-managed".to_string()
+                                    } else {
+                                        String::new()
+                                    },
+                                    model: default_model,
+                                    protocol: "openai_chat".to_string(),
+                                    category: "custom".to_string(),
+                                    models,
+                                    model_meta,
+                                    haiku_model: None,
+                                    sonnet_model: None,
+                                    opus_model: None,
+                                    website_url: String::new(),
+                                    notes: String::new(),
+                                    requires_api_key: !is_loopback_url(base_url),
+                                    auto_import_eligible: false,
+                                    already_configured: false,
+                                    dismissed: false,
+                                });
+                            }
+                        } else if app_up == "CODEX" {
+                            let base_url = val
+                                .get("env")
+                                .and_then(|e| e.get("OPENAI_BASE_URL"))
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| is_valid_http_url(s) && !is_wireloom_url(s, self_ports));
+                            if let Some(base_url) = base_url {
+                                let (mut models, mut model_meta) = (Vec::new(), BTreeMap::new());
+                                let mut top_model = String::new();
+                                if let Some(toml_str) =
+                                    val.get("config").and_then(serde_json::Value::as_str)
+                                {
+                                    if let Ok(doc) = toml_str.parse::<toml_edit::DocumentMut>() {
+                                        if let Some(m) = doc.get("model").and_then(|v| v.as_str()) {
+                                            top_model = m.trim().to_string();
+                                        }
+                                        if let Some(cat_path) = doc
+                                            .get("model_catalog_json")
+                                            .and_then(|v| v.as_str())
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty())
+                                        {
+                                            let (m, mm) =
+                                                read_codex_catalog_models(Path::new(cat_path));
+                                            models = m;
+                                            model_meta = mm;
+                                        }
+                                    }
+                                }
+                                let display = if name.eq_ignore_ascii_case("codemaker") {
+                                    "CodeMaker 本地代理".to_string()
+                                } else if !name.trim().is_empty() {
+                                    name.clone()
+                                } else {
+                                    format!("CodeMaker Hub ({})", host_label(base_url))
+                                };
+                                out.push(DiscoveredProvider {
+                                    fingerprint: normalize_base_url_key(base_url),
+                                    kind: DiscoveryKind::ToolConfig,
+                                    source_label: "CodeMaker Hub (~/.codemaker-hub/codemaker-hub.db)"
+                                        .to_string(),
+                                    name: display,
+                                    base_url: base_url.to_string(),
+                                    api_key: if is_loopback_url(base_url) {
+                                        "codemaker-managed".to_string()
+                                    } else {
+                                        String::new()
+                                    },
+                                    model: if !top_model.is_empty() {
+                                        top_model
+                                    } else {
+                                        models.first().cloned().unwrap_or_default()
+                                    },
+                                    protocol: "openai_chat".to_string(),
+                                    category: "custom".to_string(),
+                                    models,
+                                    model_meta,
+                                    haiku_model: None,
+                                    sonnet_model: None,
+                                    opus_model: None,
+                                    website_url: String::new(),
+                                    notes: String::new(),
+                                    requires_api_key: !is_loopback_url(base_url),
+                                    auto_import_eligible: false,
+                                    already_configured: false,
+                                    dismissed: false,
+                                });
+                            }
+                        } else if app_up == "CLAUDE" {
+                            if let Some(env) = val.get("env").and_then(serde_json::Value::as_object)
+                            {
+                                if let Some(base_url) = env
+                                    .get("ANTHROPIC_BASE_URL")
+                                    .and_then(serde_json::Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| {
+                                        is_valid_http_url(s) && !is_wireloom_url(s, self_ports)
+                                    })
+                                {
+                                    let api_key = env
+                                        .get("ANTHROPIC_AUTH_TOKEN")
+                                        .or_else(|| env.get("ANTHROPIC_API_KEY"))
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("")
+                                        .trim()
+                                        .to_string();
+                                    if is_placeholder_wireloom_token(&api_key) {
+                                        continue;
+                                    }
+                                    let model = env
+                                        .get("ANTHROPIC_MODEL")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("")
+                                        .trim()
+                                        .to_string();
+                                    let haiku = env
+                                        .get("ANTHROPIC_DEFAULT_HAIKU_MODEL")
+                                        .and_then(serde_json::Value::as_str)
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_string);
+                                    let sonnet = env
+                                        .get("ANTHROPIC_DEFAULT_SONNET_MODEL")
+                                        .and_then(serde_json::Value::as_str)
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_string);
+                                    let opus = env
+                                        .get("ANTHROPIC_DEFAULT_OPUS_MODEL")
+                                        .and_then(serde_json::Value::as_str)
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_string);
+                                    let normalized_url = if is_loopback_url(base_url)
+                                        && !base_url.trim_end_matches('/').ends_with("/v1")
+                                    {
+                                        format!("{}/v1", base_url.trim_end_matches('/'))
+                                    } else {
+                                        base_url.to_string()
+                                    };
+                                    let display = if name.eq_ignore_ascii_case("codemaker") {
+                                        "CodeMaker 本地代理".to_string()
+                                    } else if !name.trim().is_empty() {
+                                        name.clone()
+                                    } else {
+                                        format!("CodeMaker Hub ({})", host_label(&normalized_url))
+                                    };
+                                    out.push(DiscoveredProvider {
+                                        fingerprint: normalize_base_url_key(&normalized_url),
+                                        kind: DiscoveryKind::ToolConfig,
+                                        source_label:
+                                            "CodeMaker Hub (~/.codemaker-hub/codemaker-hub.db)"
+                                                .to_string(),
+                                        name: display,
+                                        base_url: normalized_url,
+                                        api_key: if api_key.is_empty() && is_loopback_url(base_url)
+                                        {
+                                            "codemaker-managed".to_string()
+                                        } else {
+                                            api_key
+                                        },
+                                        model,
+                                        protocol: if is_loopback_url(base_url) {
+                                            "openai_chat".to_string()
+                                        } else {
+                                            "anthropic".to_string()
+                                        },
+                                        category: "custom".to_string(),
+                                        models: Vec::new(),
+                                        model_meta: BTreeMap::new(),
+                                        haiku_model: haiku,
+                                        sonnet_model: sonnet,
+                                        opus_model: opus,
+                                        website_url: String::new(),
+                                        notes: String::new(),
+                                        requires_api_key: !is_loopback_url(base_url),
+                                        auto_import_eligible: false,
+                                        already_configured: false,
+                                        dismissed: false,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: `~/.codemaker-hub/proxy.port`
+    if let Ok(port_raw) = std::fs::read_to_string(cm_dir.join("proxy.port")) {
+        if let Ok(port) = port_raw.trim().parse::<u16>() {
+            if port >= 1024 && !self_ports.contains(&port) {
+                let base_url = format!("http://127.0.0.1:{port}/v1");
+                let (models, model_meta) =
+                    read_codex_catalog_models(&user_home.join(".codex").join("codemaker-models.json"));
+                out.push(DiscoveredProvider {
+                    fingerprint: normalize_base_url_key(&base_url),
+                    kind: DiscoveryKind::ToolConfig,
+                    source_label: format!("CodeMaker Hub (~/.codemaker-hub/proxy.port :{port})"),
+                    name: "CodeMaker 本地代理".to_string(),
+                    base_url,
+                    api_key: "codemaker-managed".to_string(),
+                    model: models.first().cloned().unwrap_or_default(),
+                    protocol: "openai_chat".to_string(),
+                    category: "custom".to_string(),
+                    models,
+                    model_meta,
+                    haiku_model: None,
+                    sonnet_model: None,
+                    opus_model: None,
+                    website_url: String::new(),
+                    notes: String::new(),
+                    requires_api_key: false,
+                    auto_import_eligible: false,
+                    already_configured: false,
+                    dismissed: false,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Reads legacy `~/.agent-hub/providers.json` read-only as an external source
+/// once WireLoom stores its own state in `~/.wireloom/`, so providers written
+/// there by sibling tools (like CodeMaker Hub) can still be imported safely
+/// without sharing or mutating `~/.agent-hub/`.
+fn scan_legacy_agent_hub(
+    agent_hub_dir: &Path,
+    user_home: &Path,
+    self_ports: &HashSet<u16>,
+) -> Vec<DiscoveredProvider> {
+    let legacy_dir = user_home.join(crate::LEGACY_HOME_DIR_NAME);
+    if legacy_dir == agent_hub_dir {
+        return Vec::new();
+    }
+    let path = legacy_dir.join("providers.json");
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Vec::new();
+    };
+    let Some(arr) = val.get("providers").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in arr {
+        let Some(base_url) = entry
+            .get("base_url")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| is_valid_http_url(s) && !is_wireloom_url(s, self_ports))
+        else {
+            continue;
+        };
+        let api_key = entry
+            .get("api_key")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if is_placeholder_wireloom_token(&api_key) {
+            continue;
+        }
+        let name = entry
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Agent Hub ({})", host_label(base_url)));
+        let model = entry
+            .get("model")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let protocol = entry
+            .get("protocol")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("openai_chat")
+            .to_string();
+        let category = entry
+            .get("category")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("custom")
+            .to_string();
+        let models: Vec<String> = entry
+            .get("models")
+            .and_then(serde_json::Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let model_meta: BTreeMap<String, ModelMetadata> = entry
+            .get("model_meta")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let haiku_model = entry
+            .get("haiku_model")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let sonnet_model = entry
+            .get("sonnet_model")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let opus_model = entry
+            .get("opus_model")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let website_url = entry
+            .get("website_url")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let notes = entry
+            .get("notes")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let requires_api_key = api_key.is_empty() && !is_loopback_url(base_url);
+        out.push(DiscoveredProvider {
+            fingerprint: normalize_base_url_key(base_url),
+            kind: DiscoveryKind::ToolConfig,
+            source_label: "Agent Hub (~/.agent-hub/providers.json)".to_string(),
+            name,
+            base_url: base_url.to_string(),
+            api_key,
+            model,
+            protocol,
+            category,
+            models,
+            model_meta,
+            haiku_model,
+            sonnet_model,
+            opus_model,
+            website_url,
+            notes,
+            requires_api_key,
+            auto_import_eligible: false,
+            already_configured: false,
+            dismissed: false,
+        });
+    }
     out
 }
 
@@ -1028,6 +1867,16 @@ fn scan_codex_config(
         .unwrap_or("")
         .trim()
         .to_string();
+    let catalog_path = doc
+        .get("model_catalog_json")
+        .and_then(|i| i.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let (catalog_models, catalog_meta) = catalog_path
+        .as_deref()
+        .map(read_codex_catalog_models)
+        .unwrap_or_default();
 
     let Some(providers_tbl) = doc.get("model_providers").and_then(|i| i.as_table()) else {
         return Vec::new();
@@ -1112,6 +1961,7 @@ fn scan_codex_config(
             .unwrap_or_else(|| format!("Codex · {key}"));
 
         let requires_api_key = api_key.is_empty() && !is_loopback_url(base_url);
+        let is_active_prov = key == active_provider_key;
         out.push(DiscoveredProvider {
             fingerprint: normalize_base_url_key(base_url),
             kind: DiscoveryKind::ToolConfig,
@@ -1119,15 +1969,23 @@ fn scan_codex_config(
             name: display,
             base_url: base_url.to_string(),
             api_key,
-            model: if key == active_provider_key {
+            model: if is_active_prov {
                 top_model.clone()
             } else {
                 String::new()
             },
             protocol: protocol.to_string(),
             category: "third_party".to_string(),
-            models: Vec::new(),
-            model_meta: BTreeMap::new(),
+            models: if is_active_prov {
+                catalog_models.clone()
+            } else {
+                Vec::new()
+            },
+            model_meta: if is_active_prov {
+                catalog_meta.clone()
+            } else {
+                BTreeMap::new()
+            },
             haiku_model: None,
             sonnet_model: None,
             opus_model: None,
@@ -1148,6 +2006,10 @@ fn scan_antigravity_settings(
 ) -> Vec<DiscoveredProvider> {
     let paths = [
         (
+            user_home.join(".gemini").join("config").join("config.json"),
+            "Antigravity (~/.gemini/config/config.json)",
+        ),
+        (
             user_home
                 .join(".gemini")
                 .join("antigravity")
@@ -1167,7 +2029,7 @@ fn scan_antigravity_settings(
         let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
             continue;
         };
-        let Some(gw) = val.get("llmGateway") else {
+        let Some(gw) = val.get("gateway").or_else(|| val.get("llmGateway")) else {
             continue;
         };
         let Some(base_url) = gw
@@ -1190,14 +2052,58 @@ fn scan_antigravity_settings(
         if is_placeholder_wireloom_token(&api_key) {
             continue;
         }
+        let mut models = Vec::new();
+        let mut model_meta = BTreeMap::new();
+        if let Some(arr) = val
+            .get("models")
+            .and_then(|m| m.get("list"))
+            .and_then(serde_json::Value::as_array)
+        {
+            for item in arr {
+                if let Some(raw_id) = item
+                    .get("modelId")
+                    .or_else(|| item.get("id"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let max_tokens = item.get("maxTokens").and_then(serde_json::Value::as_u64);
+                    let max_out = item
+                        .get("maxOutputTokens")
+                        .and_then(serde_json::Value::as_u64);
+                    let (bare, already_1m) =
+                        crate::desktop_apps::claude_desktop_models::strip_one_m(raw_id);
+                    let id = if max_tokens.is_some_and(|c| c >= 1_000_000) || already_1m {
+                        format!("{bare}[1m]")
+                    } else {
+                        bare.to_string()
+                    };
+                    if !models.iter().any(|m| m == &id) {
+                        models.push(id.clone());
+                    }
+                    if max_tokens.is_some() || max_out.is_some() {
+                        model_meta.insert(
+                            id,
+                            ModelMetadata {
+                                context_length: max_tokens,
+                                max_output_tokens: max_out,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
+            }
+        }
         let model = val
             .get("models")
-            .and_then(|m| m.get("default"))
+            .and_then(|m| m.get("defaultModelId").or_else(|| m.get("default")))
             .and_then(serde_json::Value::as_str)
             .or_else(|| gw.get("model").and_then(serde_json::Value::as_str))
-            .unwrap_or("")
-            .trim()
-            .to_string();
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| models.first().cloned())
+            .unwrap_or_default();
         let requires_api_key = api_key.is_empty() && !is_loopback_url(base_url);
         out.push(DiscoveredProvider {
             fingerprint: normalize_base_url_key(base_url),
@@ -1209,8 +2115,8 @@ fn scan_antigravity_settings(
             model,
             protocol: "openai_chat".to_string(),
             category: "third_party".to_string(),
-            models: Vec::new(),
-            model_meta: BTreeMap::new(),
+            models,
+            model_meta,
             haiku_model: None,
             sonnet_model: None,
             opus_model: None,
@@ -1331,6 +2237,185 @@ fn scan_deepseek_harness(
             });
         }
     }
+
+    // Also scan modern DeepSeek Harness YAML (`~/.dsh/profiles/desktop/cordis.patch.yml`)
+    // for any non-WireLoom provider entries under `llm-pi-ai`.
+    let cordis_path = user_home
+        .join(".dsh")
+        .join("profiles")
+        .join("desktop")
+        .join("cordis.patch.yml");
+    if let Ok(raw) = std::fs::read_to_string(&cordis_path) {
+        out.extend(scan_deepseek_cordis_yaml(&raw, self_ports));
+    }
+    out
+}
+
+fn strip_yaml_quotes(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed[1..trimmed.len() - 1].to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn scan_deepseek_cordis_yaml(raw: &str, self_ports: &HashSet<u16>) -> Vec<DiscoveredProvider> {
+    let mut out = Vec::new();
+    let mut in_llm_pi_ai = false;
+    let mut in_providers = false;
+    let mut providers_indent = 0usize;
+    let mut cur_name: Option<String> = None;
+    let mut cur_indent = 0usize;
+    let mut cur_base_url = String::new();
+    let mut cur_api_key = String::new();
+    let mut cur_api = String::new();
+    let mut cur_models: Vec<String> = Vec::new();
+
+    let flush = |out: &mut Vec<DiscoveredProvider>,
+                 name: &mut Option<String>,
+                 base_url: &mut String,
+                 api_key: &mut String,
+                 api: &mut String,
+                 models: &mut Vec<String>| {
+        if let Some(key) = name.take() {
+            if !key.eq_ignore_ascii_case("agent-hub")
+                && !key.eq_ignore_ascii_case("wireloom")
+                && is_valid_http_url(base_url)
+                && !is_wireloom_url(base_url, self_ports)
+                && !is_placeholder_wireloom_token(api_key)
+            {
+                let protocol = match api.as_str() {
+                    "anthropic-messages" => "anthropic",
+                    "openai-responses" => "openai_responses",
+                    _ => "openai_chat",
+                };
+                let requires_api_key = api_key.is_empty() && !is_loopback_url(base_url);
+                out.push(DiscoveredProvider {
+                    fingerprint: normalize_base_url_key(base_url),
+                    kind: DiscoveryKind::ToolConfig,
+                    source_label: format!("DeepSeek Harness (cordis.patch.yml · {key})"),
+                    name: format!("DeepSeek Harness · {key}"),
+                    base_url: base_url.clone(),
+                    api_key: api_key.clone(),
+                    model: models.first().cloned().unwrap_or_default(),
+                    protocol: protocol.to_string(),
+                    category: "third_party".to_string(),
+                    models: models.clone(),
+                    model_meta: BTreeMap::new(),
+                    haiku_model: None,
+                    sonnet_model: None,
+                    opus_model: None,
+                    website_url: String::new(),
+                    notes: String::new(),
+                    requires_api_key,
+                    auto_import_eligible: false,
+                    already_configured: false,
+                    dismissed: false,
+                });
+            }
+        }
+        base_url.clear();
+        api_key.clear();
+        api.clear();
+        models.clear();
+    };
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        if indent == 0 && trimmed.starts_with("- ") {
+            flush(
+                &mut out,
+                &mut cur_name,
+                &mut cur_base_url,
+                &mut cur_api_key,
+                &mut cur_api,
+                &mut cur_models,
+            );
+            in_llm_pi_ai = trimmed.contains("id:") && trimmed.contains("llm-pi-ai");
+            in_providers = false;
+            continue;
+        }
+        if !in_llm_pi_ai {
+            continue;
+        }
+        if trimmed == "providers:" {
+            in_providers = true;
+            providers_indent = indent;
+            continue;
+        }
+        if !in_providers {
+            continue;
+        }
+        if indent <= providers_indent {
+            flush(
+                &mut out,
+                &mut cur_name,
+                &mut cur_base_url,
+                &mut cur_api_key,
+                &mut cur_api,
+                &mut cur_models,
+            );
+            in_providers = false;
+            continue;
+        }
+        if trimmed.ends_with(':')
+            && !trimmed.starts_with('-')
+            && !trimmed.starts_with("models:")
+            && !trimmed.starts_with("headers:")
+            && (cur_name.is_none() || indent <= cur_indent)
+        {
+            flush(
+                &mut out,
+                &mut cur_name,
+                &mut cur_base_url,
+                &mut cur_api_key,
+                &mut cur_api,
+                &mut cur_models,
+            );
+            cur_name = Some(strip_yaml_quotes(trimmed.trim_end_matches(':')));
+            cur_indent = indent;
+            continue;
+        }
+        if cur_name.is_some() {
+            if let Some(rest) = trimmed
+                .strip_prefix("baseUrl:")
+                .or_else(|| trimmed.strip_prefix("base_url:"))
+            {
+                cur_base_url = strip_yaml_quotes(rest);
+            } else if let Some(rest) = trimmed
+                .strip_prefix("apiKey:")
+                .or_else(|| trimmed.strip_prefix("api_key:"))
+            {
+                let v = strip_yaml_quotes(rest);
+                if !v.starts_with('$') && !v.starts_with("env:") {
+                    cur_api_key = v;
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("api:") {
+                cur_api = strip_yaml_quotes(rest);
+            } else if let Some(rest) = trimmed.strip_prefix("- id:") {
+                let m = strip_yaml_quotes(rest);
+                if !m.is_empty() && !cur_models.iter().any(|x| x == &m) {
+                    cur_models.push(m);
+                }
+            }
+        }
+    }
+    flush(
+        &mut out,
+        &mut cur_name,
+        &mut cur_base_url,
+        &mut cur_api_key,
+        &mut cur_api,
+        &mut cur_models,
+    );
     out
 }
 
@@ -1372,9 +2457,7 @@ fn scan_cc_switch(user_home: &Path, self_ports: &HashSet<u16>) -> Vec<Discovered
 }
 
 fn scan_cc_switch_sqlite(db_path: &Path, self_ports: &HashSet<u16>) -> Vec<DiscoveredProvider> {
-    let Ok(conn) =
-        rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-    else {
+    let Some(conn) = open_sqlite_readonly(db_path) else {
         return Vec::new();
     };
     let mut cols = HashSet::new();
@@ -1589,10 +2672,24 @@ fn parse_cc_switch_entry(
             .unwrap_or("")
             .trim()
             .to_string();
+        let (catalog_models, catalog_meta) = doc
+            .get("model_catalog_json")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|p| read_codex_catalog_models(Path::new(p)))
+            .unwrap_or_default();
         let tbl = doc.get("model_providers").and_then(|v| v.as_table())?;
         let prov_tbl = active_key
+            .filter(|k| !k.eq_ignore_ascii_case("agent-hub") && !k.eq_ignore_ascii_case("wireloom"))
             .and_then(|k| tbl.get(k).and_then(|v| v.as_table()))
-            .or_else(|| tbl.iter().find_map(|(_, v)| v.as_table()))?;
+            .or_else(|| {
+                tbl.iter()
+                    .filter(|(k, _)| {
+                        !k.eq_ignore_ascii_case("agent-hub") && !k.eq_ignore_ascii_case("wireloom")
+                    })
+                    .find_map(|(_, v)| v.as_table())
+            })?;
         let base_url = prov_tbl
             .get("base_url")
             .and_then(|v| v.as_str())?
@@ -1645,8 +2742,8 @@ fn parse_cc_switch_entry(
             } else {
                 category
             },
-            models: Vec::new(),
-            model_meta: BTreeMap::new(),
+            models: catalog_models,
+            model_meta: catalog_meta,
             haiku_model: None,
             sonnet_model: None,
             opus_model: None,
@@ -1828,6 +2925,93 @@ fn scan_opencode(user_home: &Path, self_ports: &HashSet<u16>) -> Vec<DiscoveredP
             api_key,
             model: models.first().cloned().unwrap_or_default(),
             protocol: "openai_chat".to_string(),
+            category: "third_party".to_string(),
+            models,
+            model_meta: BTreeMap::new(),
+            haiku_model: None,
+            sonnet_model: None,
+            opus_model: None,
+            website_url: String::new(),
+            notes: String::new(),
+            requires_api_key,
+            auto_import_eligible: false,
+            already_configured: false,
+            dismissed: false,
+        });
+    }
+    out
+}
+
+fn scan_openclaw(user_home: &Path, self_ports: &HashSet<u16>) -> Vec<DiscoveredProvider> {
+    let path = user_home.join(".openclaw").join("openclaw.json");
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Vec::new();
+    };
+    let Some(providers) = val
+        .get("models")
+        .and_then(|m| m.get("providers"))
+        .and_then(serde_json::Value::as_object)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (id, entry) in providers {
+        if id.eq_ignore_ascii_case("agent-hub") || id.eq_ignore_ascii_case("wireloom") {
+            continue;
+        }
+        let Some(base_url) = entry
+            .get("baseUrl")
+            .or_else(|| entry.get("base_url"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| is_valid_http_url(s) && !is_wireloom_url(s, self_ports))
+        else {
+            continue;
+        };
+        let api_key = entry
+            .get("apiKey")
+            .or_else(|| entry.get("api_key"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if is_placeholder_wireloom_token(&api_key) {
+            continue;
+        }
+        let models: Vec<String> = entry
+            .get("models")
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| {
+                        m.as_str()
+                            .or_else(|| m.get("id").and_then(serde_json::Value::as_str))
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let api = entry.get("api").and_then(serde_json::Value::as_str).unwrap_or("");
+        let protocol = match api {
+            "anthropic-messages" => "anthropic",
+            "openai-responses" => "openai_responses",
+            _ => "openai_chat",
+        };
+        let requires_api_key = api_key.is_empty() && !is_loopback_url(base_url);
+        out.push(DiscoveredProvider {
+            fingerprint: normalize_base_url_key(base_url),
+            kind: DiscoveryKind::ToolConfig,
+            source_label: format!("OpenClaw (~/.openclaw/openclaw.json · {id})"),
+            name: format!("OpenClaw · {id}"),
+            base_url: base_url.to_string(),
+            api_key,
+            model: models.first().cloned().unwrap_or_default(),
+            protocol: protocol.to_string(),
             category: "third_party".to_string(),
             models,
             model_meta: BTreeMap::new(),
@@ -2126,16 +3310,36 @@ fn merge_candidates(items: Vec<DiscoveredProvider>) -> Vec<DiscoveredProvider> {
     by_fp.into_values().collect()
 }
 
+fn merge_priority(c: &DiscoveredProvider) -> u8 {
+    match c.kind {
+        DiscoveryKind::DropInFile => 50,
+        DiscoveryKind::LocalProxy => 40,
+        DiscoveryKind::ToolConfig => {
+            if c.source_label.starts_with("CodeMaker Hub")
+                || c.source_label.starts_with("CC Switch")
+                || c.source_label.starts_with("Agent Hub")
+                || c.source_label.starts_with("Claude Code Router")
+            {
+                30
+            } else if !c.models.is_empty() {
+                20
+            } else {
+                10
+            }
+        }
+        DiscoveryKind::EnvVar => 5,
+    }
+}
+
 fn merge_into(dst: &mut DiscoveredProvider, src: DiscoveredProvider) {
-    // Prefer DropInFile > LocalProxy > ToolConfig > EnvVar for primary identity,
-    // while enriching missing credentials, live models, and tier mappings from both.
-    let src_more_authoritative = matches!(
-        (dst.kind, src.kind),
-        (DiscoveryKind::EnvVar, _)
-            | (DiscoveryKind::ToolConfig, DiscoveryKind::LocalProxy)
-            | (DiscoveryKind::ToolConfig, DiscoveryKind::DropInFile)
-            | (DiscoveryKind::LocalProxy, DiscoveryKind::DropInFile)
-    );
+    // Higher-authority source wins identity (`kind`, `name`, `base_url`,
+    // `protocol`, `category`), while models, metadata, API keys, and tier
+    // mappings are merged across both sources.
+    let dst_prio = merge_priority(dst);
+    let src_prio = merge_priority(&src);
+    let src_more_authoritative = src_prio > dst_prio
+        || (src_prio == dst_prio && dst.models.is_empty() && !src.models.is_empty());
+
     if src_more_authoritative {
         dst.kind = src.kind;
         if !src.name.trim().is_empty() {
@@ -2143,6 +3347,12 @@ fn merge_into(dst: &mut DiscoveredProvider, src: DiscoveredProvider) {
         }
         if !src.base_url.trim().is_empty() {
             dst.base_url = src.base_url;
+        }
+        if !src.protocol.trim().is_empty() {
+            dst.protocol = src.protocol.clone();
+        }
+        if !src.category.trim().is_empty() {
+            dst.category = src.category.clone();
         }
         if !src.source_label.is_empty() && !dst.source_label.contains(&src.source_label) {
             dst.source_label = format!("{} + {}", src.source_label, dst.source_label);
@@ -2161,11 +3371,22 @@ fn merge_into(dst: &mut DiscoveredProvider, src: DiscoveredProvider) {
         dst.api_key = src.api_key;
     }
 
-    // Live model catalog wins when present.
+    // Union model catalogs without losing entries (e.g. combining codemaker-hub.db
+    // HARNESS models + codemaker-models.json + live `/v1/models`).
     if dst.models.is_empty() && !src.models.is_empty() {
         dst.models = src.models;
         dst.model_meta = src.model_meta;
     } else {
+        for m in src.models {
+            let (bare, _) = crate::desktop_apps::claude_desktop_models::strip_one_m(&m);
+            if !dst
+                .models
+                .iter()
+                .any(|e| crate::desktop_apps::claude_desktop_models::strip_one_m(e).0 == bare)
+            {
+                dst.models.push(m);
+            }
+        }
         for (k, v) in src.model_meta {
             dst.model_meta.entry(k).or_insert(v);
         }
@@ -2189,12 +3410,34 @@ fn merge_into(dst: &mut DiscoveredProvider, src: DiscoveredProvider) {
     if dst.notes.is_empty() && !src.notes.is_empty() {
         dst.notes = src.notes;
     }
-    if dst.protocol == "openai_chat" && src.protocol != "openai_chat" && !src.protocol.is_empty() {
+    // Never let a lower-priority downstream consumer config (e.g. Claude Code
+    // forcing `anthropic`) overwrite a higher-priority LocalProxy or Relay Hub's
+    // `openai_chat` protocol.
+    if dst_prio < 30
+        && dst.protocol == "openai_chat"
+        && src.protocol != "openai_chat"
+        && !src.protocol.is_empty()
+    {
         dst.protocol = src.protocol;
     }
 
     dst.auto_import_eligible =
         (dst.auto_import_eligible || src.auto_import_eligible) && !dst.requires_api_key;
+}
+
+fn extract_url_port(raw: &str) -> Option<u16> {
+    reqwest::Url::parse(raw.trim())
+        .ok()
+        .and_then(|u| u.port_or_known_default())
+}
+
+async fn is_loopback_port_open(port: u16) -> bool {
+    tokio::time::timeout(
+        Duration::from_millis(250),
+        tokio::net::TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    .is_ok_and(|res| res.is_ok())
 }
 
 async fn enrich_loopback_candidates_with_key(candidates: &mut [DiscoveredProvider]) {
@@ -2472,6 +3715,7 @@ LISTEN 0      128    127.0.0.1:8000     0.0.0.0:*         users:((\"vllm\",pid=9
             self_proxy_port: None,
             auto_import: true,
             include_dismissed: false,
+            include_configured: false,
             scan_local_ports: true,
             scan_tool_configs: false,
             scan_dropin_dir: false,
@@ -2641,6 +3885,7 @@ experimental_bearer_token = "sk-codex-secret"
             self_proxy_port: Some(10354),
             auto_import: true,
             include_dismissed: false,
+            include_configured: false,
             scan_local_ports: false,
             scan_tool_configs: true,
             scan_dropin_dir: true,
@@ -2717,6 +3962,7 @@ experimental_bearer_token = "sk-codex-secret"
             self_proxy_port: None,
             auto_import: false,
             include_dismissed: false,
+            include_configured: false,
             scan_local_ports: true,
             scan_tool_configs: true,
             scan_dropin_dir: false,
@@ -2742,5 +3988,468 @@ experimental_bearer_token = "sk-codex-secret"
         assert_eq!(c.api_key, "sk-local-secret");
         assert_eq!(c.models, vec!["local-gpt-5"]);
         assert_eq!(c.model, "local-gpt-5");
+    }
+
+    #[tokio::test]
+    async fn skips_agent_processes_and_preserves_local_proxy_protocol_when_merging_claude_config() {
+        for proc_name in [
+            "Antigravity.exe",
+            "Code.exe",
+            "DeepSeek Harness.exe",
+            "magpie-windows-amd64.exe",
+            "language_server.exe",
+            "FlClash.exe",
+            "codemaker-agent-x86_64-win.exe",
+            "agent-client.exe",
+            "pycharm64.exe",
+        ] {
+            assert!(
+                is_blacklisted_process(proc_name),
+                "expected {proc_name} to be blacklisted"
+            );
+        }
+        assert!(!is_blacklisted_process("codemaker-hub-gui.exe"));
+        assert!(!is_blacklisted_process("ollama.exe"));
+
+        let hub = TempDir::new("merge-hub");
+        let home = TempDir::new("merge-home");
+
+        let app = Router::new().route(
+            "/v1/models",
+            get(|| async {
+                Json(json!({
+                    "data": [
+                        { "id": "gemini-4-argon", "max_input_tokens": 1000000 },
+                        { "id": "deepseek-flash", "max_input_tokens": 1000000 }
+                    ]
+                }))
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // Claude Code points to the same local proxy port as Anthropic-only consumer.
+        std::fs::create_dir_all(home.0.join(".claude")).unwrap();
+        std::fs::write(
+            home.0.join(".claude").join("settings.json"),
+            serde_json::to_string(&json!({
+                "model": "deepseek-flash[1m]",
+                "env": {
+                    "ANTHROPIC_BASE_URL": format!("http://127.0.0.1:{port}"),
+                    "ANTHROPIC_AUTH_TOKEN": "codemaker-managed",
+                    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "deepseek-flash[1m]"
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let opts = DiscoveryOptions {
+            self_proxy_port: None,
+            auto_import: true,
+            include_dismissed: false,
+            include_configured: false,
+            scan_local_ports: true,
+            scan_tool_configs: true,
+            scan_dropin_dir: false,
+        };
+        let report = discover_in_env(
+            &hub.0,
+            &home.0,
+            None,
+            &HashMap::new(),
+            vec![ListeningPort {
+                port,
+                process_name: Some("codemaker-hub-gui.exe".into()),
+            }],
+            false,
+            &opts,
+        )
+        .await
+        .unwrap();
+
+        // Must be auto-imported as CodeMaker LocalProxy with OpenAI-compatible protocol and full model list!
+        assert_eq!(report.auto_imported.len(), 1);
+        let p = &report.auto_imported[0];
+        assert_eq!(p.name, "CodeMaker 本地代理");
+        assert_eq!(p.base_url, format!("http://127.0.0.1:{port}/v1"));
+        assert_eq!(p.protocol, ""); // normalized openai_chat, NOT "anthropic"
+        assert_eq!(p.category, "custom");
+        assert_eq!(p.models.len(), 2);
+        assert_eq!(p.haiku_model.as_deref(), Some("deepseek-flash[1m]"));
+        assert!(report.candidates.is_empty());
+    }
+
+    #[tokio::test]
+    async fn skips_unreachable_loopback_tool_config_while_keeping_cloud_config() {
+        let hub = TempDir::new("dead-hub");
+        let home = TempDir::new("dead-home");
+
+        // Grab an unused ephemeral port then drop the listener so it's guaranteed dead.
+        let dead_port = {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            l.local_addr().unwrap().port()
+        };
+
+        std::fs::create_dir_all(home.0.join(".claude")).unwrap();
+        std::fs::write(
+            home.0.join(".claude").join("settings.json"),
+            serde_json::to_string(&json!({
+                "model": "deepseek-flash[1m]",
+                "env": {
+                    "ANTHROPIC_BASE_URL": format!("http://127.0.0.1:{dead_port}"),
+                    "ANTHROPIC_AUTH_TOKEN": "codemaker-managed"
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        std::fs::create_dir_all(home.0.join(".codex")).unwrap();
+        std::fs::write(
+            home.0.join(".codex").join("config.toml"),
+            r#"
+model_provider = "cloud"
+model = "gpt-5.3-codex"
+
+[model_providers.cloud]
+name = "Cloud Relay"
+base_url = "https://cloud-relay.example.com/v1"
+wire_api = "responses"
+experimental_bearer_token = "sk-cloud-key"
+"#,
+        )
+        .unwrap();
+
+        let opts = DiscoveryOptions {
+            self_proxy_port: None,
+            auto_import: false,
+            include_dismissed: false,
+            include_configured: false,
+            scan_local_ports: true,
+            scan_tool_configs: true,
+            scan_dropin_dir: false,
+        };
+        let report = discover_in_env(
+            &hub.0,
+            &home.0,
+            None,
+            &HashMap::new(),
+            Vec::new(),
+            false,
+            &opts,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.candidates.len(), 1);
+        assert_eq!(
+            report.candidates[0].base_url,
+            "https://cloud-relay.example.com/v1"
+        );
+    }
+
+    #[tokio::test]
+    async fn discovers_codemaker_hub_and_models_even_when_models_endpoint_returns_404() {
+        let hub = TempDir::new("cm404-wireloom");
+        let home = TempDir::new("cm404-home");
+
+        // Simulate CodeMaker Hub with `modelsEndpointFilterEnabled: true` -> /v1/models returns 404!
+        let app = Router::new().route(
+            "/v1/models",
+            get(|| async {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({
+                        "error": {
+                            "message": "Models endpoint is not available",
+                            "type": "not_available"
+                        }
+                    })),
+                )
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // Write Codex external catalog + CodeMaker Hub SQLite DB + Claude Code settings
+        let codex_dir = home.0.join(".codex");
+        std::fs::create_dir_all(&codex_dir).unwrap();
+        let catalog_path = codex_dir.join("codemaker-models.json");
+        std::fs::write(
+            &catalog_path,
+            serde_json::to_string(&json!({
+                "models": [
+                    { "slug": "gpt-6.3-astra", "context_window": 1000000 },
+                    { "slug": "gemini-4-argon", "context_window": 1000000 }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let cm_dir = home.0.join(".codemaker-hub");
+        std::fs::create_dir_all(&cm_dir).unwrap();
+        std::fs::write(cm_dir.join("proxy.port"), port.to_string()).unwrap();
+        {
+            let conn = rusqlite::Connection::open(cm_dir.join("codemaker-hub.db")).unwrap();
+            conn.execute(
+                "CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT, settings_config TEXT)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO providers VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    "builtin-codemaker-harness",
+                    "HARNESS",
+                    "CodeMaker",
+                    json!({
+                        "baseURL": format!("http://127.0.0.1:{port}/v1"),
+                        "defaultModel": "deepseek-v4-pro",
+                        "models": [
+                            { "id": "deepseek-v4-pro", "contextWindow": 1000000 }
+                        ]
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO providers VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    "builtin-codemaker-codex",
+                    "CODEX",
+                    "CodeMaker",
+                    json!({
+                        "env": { "OPENAI_BASE_URL": format!("http://127.0.0.1:{port}/v1") },
+                        "config": format!(
+                            "model = \"gpt-6.3-astra\"\nmodel_catalog_json = '{}'\n",
+                            catalog_path.display()
+                        )
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        }
+
+        // Claude Code also points to the same port as Anthropic consumer
+        std::fs::create_dir_all(home.0.join(".claude")).unwrap();
+        std::fs::write(
+            home.0.join(".claude").join("settings.json"),
+            serde_json::to_string(&json!({
+                "model": "deepseek-flash[1m]",
+                "env": {
+                    "ANTHROPIC_BASE_URL": format!("http://127.0.0.1:{port}"),
+                    "ANTHROPIC_AUTH_TOKEN": "codemaker-managed",
+                    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "deepseek-flash[1m]"
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let opts = DiscoveryOptions {
+            self_proxy_port: None,
+            auto_import: false,
+            include_dismissed: false,
+            include_configured: false,
+            scan_local_ports: true,
+            scan_tool_configs: true,
+            scan_dropin_dir: false,
+        };
+        let report = discover_in_env(
+            &hub.0,
+            &home.0,
+            None,
+            &HashMap::new(),
+            vec![ListeningPort {
+                port,
+                process_name: Some("codemaker-hub-gui.exe".into()),
+            }],
+            false,
+            &opts,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.candidates.len(), 1);
+        let c = &report.candidates[0];
+        assert_eq!(c.name, "CodeMaker 本地代理");
+        assert_eq!(c.base_url, format!("http://127.0.0.1:{port}/v1"));
+        assert_eq!(c.protocol, "openai_chat");
+        // Models unioned from HARNESS DB + codemaker-models.json!
+        assert!(c.models.iter().any(|m| m.starts_with("deepseek-v4-pro")));
+        assert!(c.models.iter().any(|m| m.starts_with("gpt-6.3-astra")));
+        assert!(c.models.iter().any(|m| m.starts_with("gemini-4-argon")));
+        assert_eq!(c.haiku_model.as_deref(), Some("deepseek-flash[1m]"));
+    }
+
+    #[tokio::test]
+    async fn discovers_modern_antigravity_openclaw_dsh_yaml_and_legacy_agent_hub() {
+        let hub = TempDir::new("ext-wireloom");
+        let home = TempDir::new("ext-home");
+
+        // 1. Modern Antigravity (`~/.gemini/config/config.json`)
+        let agy_dir = home.0.join(".gemini").join("config");
+        std::fs::create_dir_all(&agy_dir).unwrap();
+        std::fs::write(
+            agy_dir.join("config.json"),
+            serde_json::to_string(&json!({
+                "gateway": {
+                    "enabled": true,
+                    "url": "https://agy-relay.example.com/v1",
+                    "apiKey": "sk-agy"
+                },
+                "models": {
+                    "defaultModelId": "gemini-4-argon",
+                    "list": [
+                        { "modelId": "gemini-4-argon", "maxTokens": 1000000 }
+                    ]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // 2. OpenClaw (`~/.openclaw/openclaw.json`)
+        std::fs::create_dir_all(home.0.join(".openclaw")).unwrap();
+        std::fs::write(
+            home.0.join(".openclaw").join("openclaw.json"),
+            serde_json::to_string(&json!({
+                "models": {
+                    "providers": {
+                        "myclaw": {
+                            "baseUrl": "https://claw.example.com/v1",
+                            "apiKey": "sk-claw",
+                            "models": [{ "id": "qwen4-max" }]
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // 3. DeepSeek Harness YAML (`~/.dsh/profiles/desktop/cordis.patch.yml`)
+        let dsh_dir = home.0.join(".dsh").join("profiles").join("desktop");
+        std::fs::create_dir_all(&dsh_dir).unwrap();
+        std::fs::write(
+            dsh_dir.join("cordis.patch.yml"),
+            "\
+- id: llm-pi-ai
+  config:
+    providers:
+      custom-dsh:
+        baseUrl: https://dsh-relay.example.com/v1
+        apiKey: sk-dsh
+        api: openai-completions
+        models:
+          - id: deepseek-v4
+",
+        )
+        .unwrap();
+
+        // 4. Legacy `~/.agent-hub/providers.json` (read-only external source)
+        let legacy_dir = home.0.join(crate::LEGACY_HOME_DIR_NAME);
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(
+            legacy_dir.join("providers.json"),
+            serde_json::to_string(&json!({
+                "providers": [
+                    {
+                        "id": "legacy-one",
+                        "name": "Legacy Relay",
+                        "base_url": "https://legacy-relay.example.com/v1",
+                        "api_key": "sk-legacy",
+                        "model": "claude-sonnet-5-5[1m]",
+                        "models": ["claude-sonnet-5-5[1m]"]
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let opts = DiscoveryOptions {
+            self_proxy_port: None,
+            auto_import: false,
+            include_dismissed: false,
+            include_configured: false,
+            scan_local_ports: false,
+            scan_tool_configs: true,
+            scan_dropin_dir: false,
+        };
+        let report = discover_in_env(
+            &hub.0,
+            &home.0,
+            None,
+            &HashMap::new(),
+            Vec::new(),
+            false,
+            &opts,
+        )
+        .await
+        .unwrap();
+
+        let urls: HashSet<&str> = report.candidates.iter().map(|c| c.base_url.as_str()).collect();
+        assert!(urls.contains("https://agy-relay.example.com/v1"));
+        assert!(urls.contains("https://claw.example.com/v1"));
+        assert!(urls.contains("https://dsh-relay.example.com/v1"));
+        assert!(urls.contains("https://legacy-relay.example.com/v1"));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_machine_discovery_smoke() {
+        let base_dirs = directories::BaseDirs::new().unwrap();
+        let user_home = base_dirs.home_dir().to_path_buf();
+        let app_data_dir = base_dirs.config_dir().to_path_buf();
+        let temp_hub = TempDir::new("live-smoke");
+        let env_map: HashMap<String, String> = std::env::vars().collect();
+        let listening = tokio::task::spawn_blocking(enumerate_listening_ports)
+            .await
+            .unwrap();
+        let opts = DiscoveryOptions {
+            self_proxy_port: None,
+            auto_import: false,
+            include_dismissed: true,
+            include_configured: true,
+            scan_local_ports: true,
+            scan_tool_configs: true,
+            scan_dropin_dir: true,
+        };
+        let report = discover_in_env(
+            &temp_hub.0,
+            &user_home,
+            Some(&app_data_dir),
+            &env_map,
+            listening,
+            true,
+            &opts,
+        )
+        .await
+        .unwrap();
+        println!("DIAGNOSTICS: {:#?}", report.diagnostics);
+        println!("CANDIDATES ({}):", report.candidates.len());
+        for c in &report.candidates {
+            println!(
+                "  - [{}] {} | url={} | proto={} | models={} | req_key={} | auto={}",
+                c.source_label,
+                c.name,
+                c.base_url,
+                c.protocol,
+                c.models.len(),
+                c.requires_api_key,
+                c.auto_import_eligible
+            );
+        }
     }
 }

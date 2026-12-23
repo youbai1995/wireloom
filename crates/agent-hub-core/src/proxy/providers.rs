@@ -65,11 +65,36 @@ pub fn build_http_client(
     proxy_url: Option<&str>,
     timeout: Option<std::time::Duration>,
 ) -> anyhow::Result<reqwest::Client> {
+    build_http_client_inner(proxy_url, timeout, false)
+}
+
+/// Like [`build_http_client`], but automatically disables OS/environment HTTP
+/// proxy routing (`.no_proxy()`) when `target_url` points to a local loopback
+/// interface (`127.0.0.1` / `localhost` / `[::1]`) and no explicit per-provider
+/// `proxy_url` was configured — preventing Clash/VPN system proxies from
+/// intercepting local upstream proxies like CodeMaker Hub or Ollama.
+pub fn build_http_client_for_url(
+    target_url: &str,
+    proxy_url: Option<&str>,
+    timeout: Option<std::time::Duration>,
+) -> anyhow::Result<reqwest::Client> {
+    let has_explicit_proxy = proxy_url.is_some_and(|p| !p.trim().is_empty());
+    let bypass_sys_proxy = !has_explicit_proxy && is_loopback_url(target_url);
+    build_http_client_inner(proxy_url, timeout, bypass_sys_proxy)
+}
+
+fn build_http_client_inner(
+    proxy_url: Option<&str>,
+    timeout: Option<std::time::Duration>,
+    no_proxy: bool,
+) -> anyhow::Result<reqwest::Client> {
     let mut builder = reqwest::Client::builder();
     if let Some(t) = timeout {
         builder = builder.timeout(t);
     }
-    if let Some(raw) = proxy_url {
+    if no_proxy {
+        builder = builder.no_proxy();
+    } else if let Some(raw) = proxy_url {
         let normalized = normalize_proxy_url(raw)?;
         if !normalized.is_empty() {
             let proxy = reqwest::Proxy::all(&normalized)
@@ -742,17 +767,25 @@ pub(crate) fn clear_dismissed_discovery_in(
 }
 
 /// Atomically imports one or more discovered providers, skipping any whose
-/// normalized `base_url` already exists in `providers.json`, and removing
-/// imported fingerprints from `dismissed_discovery`.
+/// normalized `base_url` already exists in `providers.json` (unless
+/// `overwrite_existing` is true, in which case matching providers are upgraded
+/// in place while preserving their `id` and active tool bindings).
 pub fn import_discovered_providers(
     inputs: Vec<ProviderInput>,
 ) -> anyhow::Result<Vec<ProviderProfile>> {
-    import_discovered_providers_in(&crate::home_dir()?, inputs)
+    import_discovered_providers_in(&crate::home_dir()?, inputs, false)
+}
+
+pub fn upsert_discovered_providers(
+    inputs: Vec<ProviderInput>,
+) -> anyhow::Result<Vec<ProviderProfile>> {
+    import_discovered_providers_in(&crate::home_dir()?, inputs, true)
 }
 
 pub(crate) fn import_discovered_providers_in(
     dir: &Path,
     inputs: Vec<ProviderInput>,
+    overwrite_existing: bool,
 ) -> anyhow::Result<Vec<ProviderProfile>> {
     if inputs.is_empty() {
         return Ok(Vec::new());
@@ -764,12 +797,12 @@ pub(crate) fn import_discovered_providers_in(
         .map(|p| normalize_base_url_key(&p.base_url))
         .filter(|k| !k.is_empty())
         .collect();
-    let mut created = Vec::new();
+    let mut affected = Vec::new();
 
     for input in inputs {
         let base_url = input.base_url.trim().to_string();
         let key = normalize_base_url_key(&base_url);
-        if key.is_empty() || !existing.insert(key.clone()) {
+        if key.is_empty() {
             continue;
         }
         let proxy_url = normalize_proxy_url(&input.proxy_url)?;
@@ -782,6 +815,87 @@ pub(crate) fn import_discovered_providers_in(
         } else {
             input.model.trim().to_string()
         };
+
+        if existing.contains(&key) {
+            if !overwrite_existing {
+                continue;
+            }
+            if let Some(entry) = file
+                .providers
+                .iter_mut()
+                .find(|p| normalize_base_url_key(&p.base_url) == key)
+            {
+                if !input.name.trim().is_empty() {
+                    entry.name = input.name.trim().to_string();
+                }
+                entry.base_url = base_url;
+                let incoming_key = input.api_key.trim();
+                if !incoming_key.is_empty()
+                    && (entry.api_key.trim().is_empty()
+                        || entry.api_key == "local-managed"
+                        || incoming_key != "local-managed")
+                {
+                    entry.api_key = incoming_key.to_string();
+                }
+                if !main_model.is_empty() {
+                    entry.model = main_model.clone();
+                }
+                if haiku_model.is_some() {
+                    entry.haiku_model = haiku_model.clone();
+                }
+                if sonnet_model.is_some() {
+                    entry.sonnet_model = sonnet_model.clone();
+                }
+                if opus_model.is_some() {
+                    entry.opus_model = opus_model.clone();
+                }
+                if !models.is_empty() {
+                    let mut merged_models = models.clone();
+                    for old in &entry.models {
+                        let (bare, _) =
+                            crate::desktop_apps::claude_desktop_models::strip_one_m(old);
+                        if !merged_models.iter().any(|m| {
+                            crate::desktop_apps::claude_desktop_models::strip_one_m(m).0 == bare
+                        }) {
+                            merged_models.push(old.clone());
+                        }
+                    }
+                    entry.models = normalize_models(merged_models);
+                }
+                let mut merged_meta = entry.model_meta.clone();
+                for (k, v) in input.model_meta {
+                    if !v.is_empty() {
+                        merged_meta.insert(k, v);
+                    }
+                }
+                entry.model_meta = normalize_model_meta(
+                    merged_meta,
+                    &entry.model,
+                    &entry.haiku_model,
+                    &entry.sonnet_model,
+                    &entry.opus_model,
+                    &entry.models,
+                );
+                if !input.category.trim().is_empty() {
+                    entry.category = input.category;
+                }
+                if !input.website_url.trim().is_empty() {
+                    entry.website_url = input.website_url;
+                }
+                if !input.notes.trim().is_empty() {
+                    entry.notes = input.notes;
+                }
+                entry.protocol = normalize_protocol(&input.protocol);
+                if !proxy_url.is_empty() {
+                    entry.proxy_url = proxy_url;
+                }
+                file.dismissed_discovery.retain(|x| x != &key);
+                affected.push(entry.clone());
+            }
+            continue;
+        }
+
+        existing.insert(key.clone());
         let model_meta = normalize_model_meta(
             input.model_meta,
             &main_model,
@@ -818,13 +932,13 @@ pub(crate) fn import_discovered_providers_in(
         };
         file.dismissed_discovery.retain(|x| x != &key);
         file.providers.push(profile.clone());
-        created.push(profile);
+        affected.push(profile);
     }
 
-    if !created.is_empty() {
+    if !affected.is_empty() {
         save_file_in(dir, &file)?;
     }
-    Ok(created)
+    Ok(affected)
 }
 
 fn providers_file_path_in(dir: &Path) -> PathBuf {
@@ -950,8 +1064,8 @@ async fn models_endpoint_response(
     match models_response(&primary_url, api_key, protocol, proxy_url).await {
         Ok(r) => Ok(r),
         Err(first_err) if !trimmed.ends_with("/models") => {
-            let fallback_url = if primary_url.ends_with("/v1/models") {
-                format!("{trimmed}/models")
+            let fallback_url = if let Some(root) = primary_url.strip_suffix("/v1/models") {
+                format!("{root}/models")
             } else if !trimmed.ends_with("/v1") {
                 format!("{trimmed}/v1/models")
             } else {
@@ -1648,7 +1762,7 @@ async fn models_response(
     protocol: ProviderProtocol,
     proxy_url: Option<&str>,
 ) -> anyhow::Result<reqwest::Response> {
-    let client = build_http_client(proxy_url, Some(std::time::Duration::from_secs(12)))?;
+    let client = build_http_client_for_url(url, proxy_url, Some(std::time::Duration::from_secs(12)))?;
     let mut req = client.get(url);
     if !api_key.is_empty() {
         match protocol {
@@ -1667,6 +1781,17 @@ async fn models_response(
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
         let snippet: String = body.chars().take(200).collect();
+        let lower = body.to_ascii_lowercase();
+        if status == reqwest::StatusCode::NOT_FOUND
+            && (lower.contains("models endpoint is not available")
+                || lower.contains("\"not_available\""))
+        {
+            anyhow::bail!(
+                "上游代理未开启模型列表接口（HTTP 404: Models endpoint is not available）。\
+                若使用 CodeMaker Hub，请在其设置中关闭模型接口过滤（modelsEndpointFilterEnabled）或升级至新版；\
+                也可在「供应商配置 → 编辑」中手动添加模型名。"
+            );
+        }
         anyhow::bail!("HTTP {} {}", status.as_u16(), snippet.trim());
     }
     Ok(resp)

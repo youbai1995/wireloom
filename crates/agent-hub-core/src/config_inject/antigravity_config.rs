@@ -254,6 +254,26 @@ pub fn inject_antigravity_config(
     Ok(())
 }
 
+/// Returns `true` when `root`'s `gateway` block belongs to WireLoom rather
+/// than an external tool (such as CodeMaker Hub or a corporate gateway), so
+/// restoring never deletes another tool's gateway configuration.
+fn is_wireloom_antigravity_config(root: &Value) -> bool {
+    let api_key = root
+        .pointer("/gateway/apiKey")
+        .and_then(Value::as_str)
+        .map(str::trim);
+    if matches!(api_key, Some("agent-hub-managed" | "wireloom-managed")) {
+        return true;
+    }
+    let url = root
+        .pointer("/gateway/url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    (url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:"))
+        && url.contains("/agy")
+}
+
 fn remove_antigravity_file(config_file: &Path) -> anyhow::Result<()> {
     if !config_file.exists() {
         return Ok(());
@@ -263,6 +283,9 @@ fn remove_antigravity_file(config_file: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     let mut root: Value = serde_json::from_str(&raw)?;
+    if !is_wireloom_antigravity_config(&root) {
+        return Ok(());
+    }
     if let Some(root_obj) = root.as_object_mut() {
         root_obj.remove("gateway");
         root_obj.remove("models");
@@ -299,6 +322,31 @@ mod tests {
             provider_name: Some("GLM".to_string()),
             codex_keep_chatgpt_auth: false,
         }
+    }
+
+    #[test]
+    fn remove_leaves_external_antigravity_gateway_untouched() {
+        let dir = std::env::temp_dir().join(format!(
+            "agent-hub-test-agy-ext-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let cfg = dir.join(".gemini").join("config").join("config.json");
+        fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+        let external = json!({
+            "gateway": {
+                "enabled": true,
+                "url": "http://127.0.0.1:15721/antigravity",
+                "apiKey": "codemaker-managed"
+            },
+            "models": { "defaultModelId": "gemini-4-argon" }
+        });
+        fs::write(&cfg, serde_json::to_string_pretty(&external).unwrap()).unwrap();
+
+        remove_antigravity_config(&cfg).unwrap();
+
+        let after: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(after, external);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

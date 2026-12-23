@@ -8,8 +8,8 @@ use super::openai::{
     GoogleExtraContent,
 };
 use super::providers::{
-    active_provider_for, build_http_client, deepseek_provider, desktop_provider, ProviderProtocol,
-    PROXY_PORT_FILE_NAME,
+    active_provider_for, build_http_client, deepseek_provider, desktop_provider, is_loopback_url,
+    ProviderProtocol, PROXY_PORT_FILE_NAME,
 };
 use super::responses::{
     chat_completions_response_to_responses, responses_request_to_chat_completions,
@@ -194,13 +194,19 @@ impl Drop for LoggedBody {
 #[derive(Clone)]
 struct AppState {
     http: reqwest::Client,
+    loopback_http: reqwest::Client,
     proxy_clients: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, reqwest::Client>>>,
 }
 
 impl AppState {
     fn new() -> Self {
+        let loopback_http = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             http: reqwest::Client::new(),
+            loopback_http,
             proxy_clients: std::sync::Arc::new(std::sync::Mutex::new(
                 std::collections::HashMap::new(),
             )),
@@ -210,6 +216,9 @@ impl AppState {
     fn client_for(&self, provider: &super::ProviderProfile) -> anyhow::Result<reqwest::Client> {
         let key = provider.proxy_url.trim();
         if key.is_empty() {
+            if is_loopback_url(&provider.base_url) {
+                return Ok(self.loopback_http.clone());
+            }
             return Ok(self.http.clone());
         }
         let mut guard = self

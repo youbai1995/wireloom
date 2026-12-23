@@ -116,10 +116,9 @@ pub fn run() {
                 match state.restart_proxy().await {
                     Ok(port) => {
                         commands::sync_active_cli_proxy_port(port);
-                        // Run hybrid auto-discovery in the background so auth-free local
-                        // proxies (CodeMaker Hub, Ollama, LM Studio, etc.) and `providers.d`
-                        // drop-ins are imported automatically on any fresh device.
-                        let _guard = state.lock_provider_sync().await;
+                        // Run hybrid auto-discovery in the background without holding
+                        // `provider_sync` across slow port probes, so manual UI actions
+                        // and model syncs never stall on startup discovery.
                         if let Ok(report) =
                             agent_hub_core::proxy::discover_providers(Some(port), true).await
                         {

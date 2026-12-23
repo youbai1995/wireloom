@@ -458,7 +458,35 @@ pub async fn update_provider(
 }
 
 #[tauri::command]
-pub fn delete_provider(id: String) -> Result<(), String> {
+pub fn delete_provider(id: String, force: Option<bool>) -> Result<(), String> {
+    if force.unwrap_or(false) {
+        if let Ok(active) = proxy::active_selection() {
+            if active.enabled.claude_code && active.claude_code.as_deref() == Some(id.as_str()) {
+                let _ = restore_cli_config("claude-code".to_string());
+                let _ = proxy::clear_active("claude-code");
+            }
+            if active.enabled.codex && active.codex.as_deref() == Some(id.as_str()) {
+                let _ = restore_cli_config("codex".to_string());
+                let _ = proxy::clear_active("codex");
+            }
+            if active.enabled.antigravity && active.antigravity.as_deref() == Some(id.as_str()) {
+                let _ = restore_cli_config("antigravity".to_string());
+                let _ = proxy::clear_active("antigravity");
+            }
+            if active.claude_desktop.enabled
+                && active.claude_desktop.provider_id.as_deref() == Some(id.as_str())
+            {
+                let _ = desktop_apps::claude_desktop_config::restore();
+                let _ = proxy::disable_desktop();
+            }
+            if active.deepseek_desktop.enabled
+                && active.deepseek_desktop.provider_id.as_deref() == Some(id.as_str())
+            {
+                let _ = desktop_apps::deepseek_config::restore();
+                let _ = proxy::disable_deepseek();
+            }
+        }
+    }
     proxy::delete_provider(&id).map_err(|e| e.to_string())
 }
 
@@ -610,13 +638,14 @@ pub async fn discover_providers(
     state: State<'_, AppState>,
     auto_import: Option<bool>,
     include_dismissed: Option<bool>,
+    include_configured: Option<bool>,
 ) -> Result<proxy::DiscoveryReport, String> {
     let self_port = state.proxy_port().await;
-    let _guard = state.lock_provider_sync().await;
     proxy::discover_providers_with_options(proxy::DiscoveryOptions {
         self_proxy_port: self_port,
         auto_import: auto_import.unwrap_or(true),
         include_dismissed: include_dismissed.unwrap_or(false),
+        include_configured: include_configured.unwrap_or(false),
         ..Default::default()
     })
     .await
@@ -627,10 +656,13 @@ pub async fn discover_providers(
 /// performs a best-effort `/models` fetch for any entry that didn't already
 /// include a model list (e.g. configs imported from Claude Code / Codex /
 /// CC Switch, or local proxies where the user just supplied an API key).
+/// When `overwrite_existing` is true, matching providers are upgraded in place
+/// and any active tool configs pointed at them are re-synced immediately.
 #[tauri::command]
 pub async fn import_discovered_providers(
     state: State<'_, AppState>,
     mut inputs: Vec<proxy::ProviderInput>,
+    overwrite_existing: Option<bool>,
 ) -> Result<Vec<ProviderProfile>, String> {
     if inputs.is_empty() {
         return Ok(Vec::new());
@@ -677,8 +709,21 @@ pub async fn import_discovered_providers(
         }
     }
 
-    let _guard = state.lock_provider_sync().await;
-    proxy::import_discovered_providers(inputs).map_err(|e| e.to_string())
+    let overwrite = overwrite_existing.unwrap_or(false);
+    let profiles = {
+        let _guard = state.lock_provider_sync().await;
+        if overwrite {
+            proxy::upsert_discovered_providers(inputs).map_err(|e| e.to_string())?
+        } else {
+            proxy::import_discovered_providers(inputs).map_err(|e| e.to_string())?
+        }
+    };
+    if overwrite {
+        for p in &profiles {
+            let _ = resync_injected_configs_for_provider(&state, &p.id).await;
+        }
+    }
+    Ok(profiles)
 }
 
 #[tauri::command]

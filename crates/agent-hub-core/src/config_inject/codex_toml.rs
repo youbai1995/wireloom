@@ -20,34 +20,6 @@ fn is_deepseek_slug(slug: &str) -> bool {
     tail.starts_with("deepseek-")
 }
 
-/// Checks whether `~/.codex/auth.json` holds a ChatGPT account sign-in.
-/// Used only when the user opts into `codex_keep_chatgpt_auth = true`
-/// (matching Magpie's `magpie API` mode). By default WireLoom uses pure
-/// gateway mode (`requires_openai_auth = false`, matching Magpie's
-/// `Always magpie`) so Codex Desktop doesn't stay trapped on the user's
-/// personal ChatGPT account / cloud model picker.
-fn codex_chatgpt_signed_in(codex_dir: &Path) -> Option<bool> {
-    let auth_path = codex_dir.join("auth.json");
-    if !auth_path.exists() {
-        return Some(false);
-    }
-    let raw = std::fs::read_to_string(&auth_path).ok()?;
-    let val: Value = serde_json::from_str(&raw).ok()?;
-    let has_token = val
-        .pointer("/tokens/access_token")
-        .and_then(Value::as_str)
-        .is_some_and(|s| !s.trim().is_empty())
-        || val
-            .pointer("/tokens/id_token")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-        || val
-            .get("access_token")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty());
-    Some(has_token)
-}
-
 /// Builds the Codex model catalog JSON (`{"models": [...]}`) in the exact
 /// schema Codex's `model_catalog_json` and `GET /v1/codex/models` expect
 /// (modeled after Magpie's `internal/codexcat/codexcat.go`).
@@ -573,16 +545,11 @@ pub fn inject_codex_config(config_file: &Path, provider: &ProviderConfig) -> any
         provider_table.insert("capabilities", caps);
     }
 
-    // Default to pure WireLoom gateway mode (`requires_openai_auth = false`,
+    // Always run Codex in pure WireLoom gateway mode (`requires_openai_auth = false`,
     // matching Magpie's `Always magpie`) so Codex Desktop doesn't stay bound to
     // the user's personal ChatGPT account / cloud model picker or get blocked
-    // when a Free/personal quota runs out. Only keep ChatGPT account auth when
-    // the user explicitly opts in via `codex_keep_chatgpt_auth`.
-    if provider.codex_keep_chatgpt_auth && codex_chatgpt_signed_in(codex_dir) == Some(true) {
-        provider_table["requires_openai_auth"] = value(true);
-    } else {
-        provider_table["requires_openai_auth"] = value(false);
-    }
+    // when a Free/personal quota runs out.
+    provider_table["requires_openai_auth"] = value(false);
 
     providers.insert(PROVIDER_KEY, Item::Table(provider_table));
 
@@ -722,7 +689,6 @@ mod tests {
             opus_model: None,
             models: vec!["deepseek-chat".to_string(), "glm-4.6[1m]".to_string()],
             provider_name: Some("TestProvider".to_string()),
-            codex_keep_chatgpt_auth: false,
         }
     }
 
@@ -817,7 +783,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_to_pure_gateway_even_when_chatgpt_auth_exists_and_honors_opt_in() {
+    fn always_uses_pure_gateway_even_when_chatgpt_auth_exists() {
         let dir = std::env::temp_dir().join(format!(
             "agent-hub-test-codex-auth-mode-{}",
             uuid::Uuid::new_v4()
@@ -830,7 +796,6 @@ mod tests {
         .unwrap();
         let tmp = dir.join("config.toml");
 
-        // Default: pure gateway mode (`requires_openai_auth = false`)
         inject_codex_config(&tmp, &provider()).unwrap();
         let doc = fs::read_to_string(&tmp)
             .unwrap()
@@ -839,19 +804,6 @@ mod tests {
         assert_eq!(
             doc["model_providers"][PROVIDER_KEY]["requires_openai_auth"].as_bool(),
             Some(false)
-        );
-
-        // Opt-in: keep ChatGPT account auth (`requires_openai_auth = true`)
-        let mut opt_in = provider();
-        opt_in.codex_keep_chatgpt_auth = true;
-        inject_codex_config(&tmp, &opt_in).unwrap();
-        let doc = fs::read_to_string(&tmp)
-            .unwrap()
-            .parse::<DocumentMut>()
-            .unwrap();
-        assert_eq!(
-            doc["model_providers"][PROVIDER_KEY]["requires_openai_auth"].as_bool(),
-            Some(true)
         );
 
         let _ = fs::remove_dir_all(&dir);

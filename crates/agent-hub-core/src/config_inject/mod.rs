@@ -42,12 +42,6 @@ pub struct ProviderConfig {
     /// Display name of the upstream provider (shown in model picker notes).
     #[serde(default)]
     pub provider_name: Option<String>,
-    /// Codex-only: when true (opt-in), keep ChatGPT account auth on the
-    /// `[model_providers.agent-hub]` table (`requires_openai_auth = true`) if
-    /// `~/.codex/auth.json` has a ChatGPT sign-in. Defaults to false (pure
-    /// WireLoom gateway mode, matching Magpie's `Always magpie`).
-    #[serde(default)]
-    pub codex_keep_chatgpt_auth: bool,
 }
 
 /// Copies `path` to

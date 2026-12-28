@@ -320,7 +320,6 @@ mod tests {
             opus_model: None,
             models: vec!["glm-5.3[1m]".to_string(), "deepseek-v4-pro".to_string()],
             provider_name: Some("GLM".to_string()),
-            codex_keep_chatgpt_auth: false,
         }
     }
 

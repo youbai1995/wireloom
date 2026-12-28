@@ -842,7 +842,6 @@ fn inject_provider_config(
         opus_model: provider.opus_model.clone().or(same_tier),
         models: provider.models.clone(),
         provider_name: Some(provider.name.clone()),
-        codex_keep_chatgpt_auth: proxy::codex_keep_chatgpt_auth(),
     };
     let paths = tool.config_paths();
     let result = match tool.id() {
@@ -913,8 +912,7 @@ pub fn sync_active_cli_proxy_port(port: u16) {
                 let has_legacy_chat = raw.contains("wire_api = \"chat\"");
                 let missing_catalog = !raw.contains("model_catalog_json");
                 let missing_ws_flag = !raw.contains("supports_websockets = false");
-                let keep_auth = proxy::codex_keep_chatgpt_auth();
-                let auth_mismatch = !keep_auth && raw.contains("requires_openai_auth = true");
+                let auth_mismatch = raw.contains("requires_openai_auth = true");
                 if raw.contains("model_provider = \"agent-hub\"")
                     && (!raw.contains(&expected_codex_url)
                         || has_legacy_chat
@@ -1271,22 +1269,6 @@ pub async fn launch_codex_desktop() -> Result<(), String> {
 #[tauri::command]
 pub async fn restart_codex_desktop() -> Result<(), String> {
     run_blocking(|| desktop_apps::restart_codex_desktop().map_err(|e| e.to_string())).await
-}
-
-#[tauri::command]
-pub async fn set_codex_keep_chatgpt_auth(
-    state: State<'_, AppState>,
-    keep: bool,
-) -> Result<bool, String> {
-    let saved = proxy::set_codex_keep_chatgpt_auth(keep).map_err(|e| e.to_string())?;
-    if let Ok(Some(provider)) = proxy::active_provider_for("codex") {
-        let port = match state.proxy_port().await {
-            Some(port) => port,
-            None => state.restart_proxy().await.map_err(|e| e.to_string())?,
-        };
-        inject_provider_config("codex", &provider, port)?;
-    }
-    Ok(saved)
 }
 
 /// Current agent-hub app version (from `tauri.conf.json`), shown next to

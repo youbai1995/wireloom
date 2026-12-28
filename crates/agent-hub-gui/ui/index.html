@@ -5099,38 +5099,6 @@
               },
             })
           );
-          if (isRouted) {
-            const keepAuth = !!(active && active.codex_keep_chatgpt_auth);
-            const modeRow = uiEl("div", "sub");
-            modeRow.style.marginTop = "6px";
-            modeRow.style.display = "flex";
-            modeRow.style.alignItems = "center";
-            modeRow.style.gap = "8px";
-            modeRow.style.flexWrap = "wrap";
-            const cb = document.createElement("input");
-            cb.type = "checkbox";
-            cb.checked = keepAuth;
-            cb.id = "codex-keep-chatgpt-auth";
-            cb.onchange = async () => {
-              cb.disabled = true;
-              try {
-                await invoke("set_codex_keep_chatgpt_auth", { keep: cb.checked });
-              } catch (err) {
-                alert(`切换认证模式失败: ${err}`);
-              } finally {
-                await refreshCodexDesktopCard();
-                await refreshCliList();
-              }
-            };
-            const lbl = document.createElement("label");
-            lbl.htmlFor = cb.id;
-            lbl.style.cursor = "pointer";
-            lbl.textContent = keepAuth
-              ? "已保留 ChatGPT 账号态（修改后请点击「重启」生效）"
-              : "纯中转模式（不绑定个人 ChatGPT 账号，修改配置后请点击「重启」生效）";
-            modeRow.append(cb, lbl);
-            item.appendChild(modeRow);
-          }
         }
         item.appendChild(uiProgressSlot("codex-desktop"));
         container.replaceChildren(item);

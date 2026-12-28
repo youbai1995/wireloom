@@ -369,7 +369,6 @@ mod tests {
             opus_model: None,
             models: vec!["test-model".to_string(), "deepseek-v4-pro[1m]".to_string()],
             provider_name: Some("TestProvider".to_string()),
-            codex_keep_chatgpt_auth: false,
         }
     }
 

@@ -2441,6 +2441,7 @@
               <div id="codex-desktop-card"></div>
               <div id="antigravity-desktop-card"></div>
               <div id="deepseek-desktop-card"></div>
+              <div id="cursor-desktop-card"></div>
               <div id="common-desktop-cards"></div>
             </div>
           </div>
@@ -2888,6 +2889,7 @@
           refreshCodexDesktopCard(force),
           refreshAntigravityDesktopCard(force),
           refreshDeepSeekDesktopCard(force),
+          refreshCursorDesktopCard(force),
           refreshCommonDesktopApps(),
         ]);
       }
@@ -2997,6 +2999,7 @@
         "deepseek-desktop": "g-deepseek",
         "deepseek-harness": "g-deepseek",
         "opencode-desktop": "g-opencode-desktop",
+        "cursor-desktop": "g-cursor",
         cursor: "g-cursor",
         windsurf: "g-windsurf",
         trae: "g-trae",
@@ -5415,57 +5418,138 @@
         container.replaceChildren(item);
       }
 
-      async function refreshCommonDesktopApps() {
-        const container = document.getElementById("common-desktop-cards");
+      async function refreshCursorDesktopCard(force = false) {
+        const container = document.getElementById("cursor-desktop-card");
         if (!container) return;
-        const apps = await invoke("list_common_desktop_apps").catch(() => []);
-        const nodes = [];
-        for (const app of apps) {
-          if (!app.installed && ["windsurf", "trae", "opencode-desktop"].includes(app.id)) {
-            continue;
-          }
+        try {
+          const [info, unsupported] = await Promise.all([
+            invoke("get_cursor_desktop_status", { force }).catch(() => null),
+            invoke("cursor_desktop_unsupported_reason").catch(() => null),
+          ]);
+
           const item = uiEl("div", "app-item");
-          if (!app.installed) item.classList.add("uninstalled");
-
+          if (!info) item.classList.add("uninstalled");
           const row = uiEl("div", "app-row");
-          row.appendChild(uiGlyph(app.id, true));
-
+          row.appendChild(uiGlyph("cursor-desktop", true));
           const infoBox = uiEl("div");
-          const name = uiEl("div", "nm", app.display_name);
-          if (!app.installed) {
-            name.appendChild(uiEl("span", "tag uninstalled-tag", "未安装"));
+          const name = uiEl("div", "nm", "Grok Build (Cursor)");
+          let subText = "AI 原生代码编辑器，已支持 MCP 与 Skill 同步 · 点击右侧下载安装";
+          if (unsupported) {
+            subText = unsupported;
+          } else if (info) {
+            const ver = info.version === "unknown" ? "已安装" : info.version;
+            subText = `${ver} · 已支持 MCP 与 Skill 同步`;
           }
-          const sub = uiEl("div", "sub");
-          if (app.installed) {
-            sub.appendChild(uiEl("span", null, "已安装"));
-            const pathSpan = uiEl("span", "path", app.installed.executable_path);
-            pathSpan.title = app.installed.executable_path;
-            sub.appendChild(pathSpan);
-          } else {
-            sub.appendChild(uiEl("span", null, `${app.description} 未检测到本机安装`));
-          }
-          infoBox.append(name, sub);
+          const meta = uiEl("div", "sub", subText);
+          infoBox.append(name, meta);
           row.appendChild(infoBox);
 
-          const acts = uiEl("div", "acts");
-          if (app.installed) {
-            const launchBtn = uiButton("启动", "i-launch", "btn primary");
+          const actions = uiEl("div", "acts");
+          const extras = [];
+          if (info) {
+            const refreshBtn = uiButton("刷新", "i-reinstall", "btn quiet");
+            refreshBtn.onclick = () => refreshCursorDesktopCard(true);
+            const launchBtn = uiButton("打开", "i-launch", "btn primary");
             launchBtn.onclick = async () => {
               launchBtn.disabled = true;
               try {
-                await invoke("launch_common_desktop_app", { id: app.id });
+                await invoke("launch_cursor_desktop");
               } catch (err) {
                 alert(`启动失败: ${err}`);
               } finally {
                 launchBtn.disabled = false;
               }
             };
-            acts.appendChild(launchBtn);
-          } else {
-            const dlBtn = uiButton("前往官网下载", "i-download", "btn quiet");
-            dlBtn.onclick = () => invoke("open_external_url", { url: app.download_url });
-            acts.appendChild(dlBtn);
+            actions.append(refreshBtn, launchBtn);
+          } else if (!unsupported) {
+            const mirror = document.createElement("input");
+            mirror.className = "inp";
+            mirror.type = "url";
+            mirror.placeholder =
+              "备用 HTTPS 安装包地址（可选，留空默认自动尝试 GitHub 镜像源与官方下载源）";
+            mirror.setAttribute("aria-label", "Grok Build (Cursor) 备用 HTTPS 安装包地址");
+            const mirrorBox = uiEl("div", "app-extra");
+            mirrorBox.appendChild(mirror);
+            extras.push(mirrorBox);
+
+            const runCursorInstall = async (btn, cmd, args) => {
+              btn.disabled = true;
+              const log = document.getElementById("install-log");
+              log.style.display = "block";
+              log.textContent = "";
+              resetProgressBar();
+              try {
+                const message = await invoke(cmd, args);
+                appendLog(`\n${message}`, "ok");
+              } catch (err) {
+                appendLog(`\n操作失败: ${err}`, "err");
+              } finally {
+                resetProgressBar();
+                await refreshCursorDesktopCard(true);
+              }
+            };
+
+            const refreshBtn = uiButton("刷新", "i-reinstall", "btn quiet");
+            refreshBtn.onclick = () => refreshCursorDesktopCard(true);
+            const importBtn = uiButton("导入本地安装包", "i-folder", "btn quiet");
+            importBtn.onclick = () =>
+              runCursorInstall(importBtn, "import_cursor_desktop", {});
+            const installBtn = uiButton("下载并安装", "i-download", "btn primary");
+            installBtn.onclick = () =>
+              runCursorInstall(installBtn, "install_cursor_desktop", {
+                mirrorUrl: mirror.value.trim() || null,
+              });
+            actions.append(refreshBtn, importBtn, installBtn);
           }
+          row.appendChild(actions);
+          item.appendChild(row);
+          for (const extra of extras) {
+            item.appendChild(extra);
+          }
+          item.appendChild(uiProgressSlot("cursor-desktop"));
+          container.replaceChildren(item);
+        } catch (err) {
+          container.replaceChildren(
+            uiEl("div", "app-error", `检测 Grok Build (Cursor) 失败: ${err}`)
+          );
+        }
+      }
+
+      async function refreshCommonDesktopApps() {
+        const container = document.getElementById("common-desktop-cards");
+        if (!container) return;
+        const apps = await invoke("list_common_desktop_apps").catch(() => []);
+        const nodes = [];
+        for (const app of apps) {
+          if (!app.installed) continue;
+          const item = uiEl("div", "app-item");
+
+          const row = uiEl("div", "app-row");
+          row.appendChild(uiGlyph(app.id, true));
+
+          const infoBox = uiEl("div");
+          const name = uiEl("div", "nm", app.display_name);
+          const sub = uiEl("div", "sub");
+          sub.appendChild(uiEl("span", null, "已安装"));
+          const pathSpan = uiEl("span", "path", app.installed.executable_path);
+          pathSpan.title = app.installed.executable_path;
+          sub.appendChild(pathSpan);
+          infoBox.append(name, sub);
+          row.appendChild(infoBox);
+
+          const acts = uiEl("div", "acts");
+          const launchBtn = uiButton("启动", "i-launch", "btn primary");
+          launchBtn.onclick = async () => {
+            launchBtn.disabled = true;
+            try {
+              await invoke("launch_common_desktop_app", { id: app.id });
+            } catch (err) {
+              alert(`启动失败: ${err}`);
+            } finally {
+              launchBtn.disabled = false;
+            }
+          };
+          acts.appendChild(launchBtn);
           row.appendChild(acts);
           item.appendChild(row);
           nodes.push(item);

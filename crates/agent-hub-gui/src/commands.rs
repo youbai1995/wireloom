@@ -220,6 +220,50 @@ pub async fn launch_antigravity_desktop() -> Result<(), String> {
     run_blocking(|| desktop_apps::launch_antigravity_desktop().map_err(|e| e.to_string())).await
 }
 
+#[tauri::command]
+pub async fn get_cursor_desktop_status(force: Option<bool>) -> Option<DesktopAppInfo> {
+    let force = force.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        if force {
+            desktop_apps::detect_cursor_desktop_fresh()
+        } else {
+            desktop_apps::detect_cursor_desktop()
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[tauri::command]
+pub fn cursor_desktop_unsupported_reason() -> Option<&'static str> {
+    desktop_apps::cursor_desktop_unsupported_reason()
+}
+
+#[tauri::command]
+pub async fn install_cursor_desktop(
+    app: AppHandle,
+    mirror_url: Option<String>,
+) -> Result<String, String> {
+    let tx = spawn_progress_forwarder(app);
+    desktop_apps::install_cursor_desktop(tx, mirror_url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn import_cursor_desktop(app: AppHandle) -> Result<String, String> {
+    let tx = spawn_progress_forwarder(app);
+    desktop_apps::import_cursor_desktop(tx)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn launch_cursor_desktop() -> Result<(), String> {
+    run_blocking(|| desktop_apps::launch_cursor_desktop().map_err(|e| e.to_string())).await
+}
+
 fn detect_gateway_drift(tool: &dyn cli_manager::CliTool, proxy_port: Option<u16>) -> Option<String> {
     if !tool.supports_gateway() {
         return None;

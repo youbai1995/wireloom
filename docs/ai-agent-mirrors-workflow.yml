@@ -111,6 +111,29 @@ jobs:
           fi
           curl -fL --retry 3 -A "$UA" "https://persistent.oaistatic.com/sidekick/public/ChatGPT_Desktop_public_latest.dmg" -o "dist/Codex-Desktop-darwin.dmg" || true
 
+          # 5. Grok Build (Cursor)
+          echo "==> Downloading Grok Build (Cursor)..."
+          GROK_BUILD_VER="latest"
+          fetch_grok_build() {
+            local platform="$1"
+            local out_name="$2"
+            local meta
+            meta=$(curl -fsSL -A "$UA" "https://cursor.com/api/download?platform=${platform}&releaseTrack=stable" || echo "{}")
+            local dl_url ver
+            dl_url=$(echo "$meta" | jq -r '.downloadUrl // empty')
+            ver=$(echo "$meta" | jq -r '.version // empty')
+            if [ -n "$ver" ] && [ "$GROK_BUILD_VER" = "latest" ]; then
+              GROK_BUILD_VER="$ver"
+            fi
+            if [ -n "$dl_url" ] && [[ "$dl_url" == https://* ]]; then
+              curl -fL --retry 3 -A "$UA" "$dl_url" -o "dist/${out_name}" || true
+            fi
+          }
+          fetch_grok_build "win32-x64-user" "GrokBuild-win32-x64.exe"
+          fetch_grok_build "win32-arm64-user" "GrokBuild-win32-arm64.exe"
+          fetch_grok_build "darwin-arm64" "GrokBuild-darwin-arm64.dmg"
+          fetch_grok_build "darwin-x64" "GrokBuild-darwin-x64.dmg"
+
           clean_invalid_files
 
           # Publish to GitHub Release
@@ -136,6 +159,7 @@ jobs:
           agy_cli_ver = "${AGY_CLI_VER}"
           claude_mac_ver = "${CLAUDE_MAC_VER}"
           codex_ver = "${CODEX_VER}"
+          grok_build_ver = "${GROK_BUILD_VER}"
 
           assets = {}
           for fname in sorted(os.listdir("dist")):
@@ -155,6 +179,8 @@ jobs:
                   ver = claude_mac_ver
               elif fname.startswith("Codex-"):
                   ver = codex_ver
+              elif fname.startswith("GrokBuild-"):
+                  ver = grok_build_ver
               assets[fname] = {
                   "version": ver,
                   "url": f"https://github.com/{repo}/releases/download/{tag}/{fname}",
@@ -234,6 +260,16 @@ jobs:
           """
           readme += row_for("Windows x64 (MSIX)", "Codex-Desktop-win32-x64.msix")
           readme += row_for("macOS (DMG)", "Codex-Desktop-darwin.dmg")
+
+          readme += f"""
+          ### 5. Grok Build (Cursor) (`{grok_build_ver}`)
+          | 平台 / 架构 | 文件名 | 版本 | 大小 | 下载链接（含大陆加速） | SHA-256 (前 16 位) |
+          | :--- | :--- | :--- | :--- | :--- | :--- |
+          """
+          readme += row_for("Windows x64", "GrokBuild-win32-x64.exe")
+          readme += row_for("Windows ARM64", "GrokBuild-win32-arm64.exe")
+          readme += row_for("macOS Apple Silicon (arm64)", "GrokBuild-darwin-arm64.dmg")
+          readme += row_for("macOS Intel (x64)", "GrokBuild-darwin-x64.dmg")
 
           readme += f"""
           ---

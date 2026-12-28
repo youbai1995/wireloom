@@ -4,6 +4,7 @@ pub mod claude_desktop_config;
 pub mod claude_desktop_models;
 mod codex_desktop;
 pub mod common_apps;
+mod cursor_desktop;
 pub mod deepseek_config;
 mod deepseek_desktop;
 
@@ -17,6 +18,9 @@ pub use claude_desktop::{
 pub use codex_desktop::{launch as launch_codex_desktop, restart as restart_codex_desktop};
 pub use common_apps::{
     launch_common_desktop_app, list_common_desktop_apps, CommonDesktopAppStatus,
+};
+pub use cursor_desktop::{
+    launch as launch_cursor_desktop, unsupported_reason as cursor_desktop_unsupported_reason,
 };
 pub use deepseek_desktop::{
     launch as launch_deepseek_desktop, unsupported_reason as deepseek_unsupported_reason,
@@ -57,6 +61,11 @@ fn deepseek_cache() -> &'static DetectCache {
 }
 
 fn antigravity_cache() -> &'static DetectCache {
+    static CACHE: OnceLock<DetectCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn cursor_cache() -> &'static DetectCache {
     static CACHE: OnceLock<DetectCache> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
 }
@@ -167,5 +176,28 @@ pub async fn install_antigravity_desktop(
 pub async fn import_antigravity_desktop(sink: ProgressSink) -> anyhow::Result<String> {
     let res = antigravity_desktop::import(sink).await;
     invalidate_cache(antigravity_cache());
+    res
+}
+
+pub fn detect_cursor_desktop() -> Option<DesktopAppInfo> {
+    cached_detect(cursor_cache(), cursor_desktop::detect, false)
+}
+
+pub fn detect_cursor_desktop_fresh() -> Option<DesktopAppInfo> {
+    cached_detect(cursor_cache(), cursor_desktop::detect, true)
+}
+
+pub async fn install_cursor_desktop(
+    sink: ProgressSink,
+    mirror: Option<String>,
+) -> anyhow::Result<String> {
+    let res = cursor_desktop::install(sink, mirror).await;
+    invalidate_cache(cursor_cache());
+    res
+}
+
+pub async fn import_cursor_desktop(sink: ProgressSink) -> anyhow::Result<String> {
+    let res = cursor_desktop::import(sink).await;
+    invalidate_cache(cursor_cache());
     res
 }

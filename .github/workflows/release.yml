@@ -155,26 +155,34 @@ jobs:
           tagName: ${{ needs.verify.outputs.tag }}
           releaseName: "WireLoom ${{ needs.verify.outputs.tag }}"
           releaseBody: |
-            ### 推荐下载 / Downloads
+            ### 快速下载 / Quick Download
 
-            | 平台 | 安装包文件 | 说明 | 应用内自动更新 |
-            | --- | --- | --- | :---: |
-            | **macOS (Apple Silicon / Intel)** | `WireLoom_${{ needs.verify.outputs.version }}_universal.dmg` | 通用安装包，打开后请将 `WireLoom.app` 拖入 **Applications（应用程序）** 目录再启动 | ✅ |
-            | **Windows x64（安装版，推荐）** | `WireLoom_${{ needs.verify.outputs.version }}_x64-setup.exe` | NSIS 安装向导（中英文），安装到当前用户目录，无需管理员权限 | ✅ |
-            | **Windows x64（便携版）** | `WireLoom_${{ needs.verify.outputs.version }}_x64-portable.exe` | 免安装单文件，双击即用 | ❌（需手动替换） |
+            直接点击下方对应平台的链接下载即可，**无需**再去底部 `Assets` 列表中逐个查找：
 
-            ### 首次启动与安装提示
+            | 适用平台 | 版本类型 | 直接下载 | 说明 | 应用内自动更新 |
+            | --- | --- | --- | --- | :---: |
+            | **Windows (64位)** | **安装版（推荐）** | [GitHub 下载](https://github.com/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/WireLoom_${{ needs.verify.outputs.version }}_x64-setup.exe) · [国内加速](https://ghfast.top/https://github.com/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/WireLoom_${{ needs.verify.outputs.version }}_x64-setup.exe) | 安装向导（默认用户目录，无需管理员权限） | ✅ |
+            | **Windows (64位)** | 便携版 | [GitHub 下载](https://github.com/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/WireLoom_${{ needs.verify.outputs.version }}_x64-portable.exe) · [国内加速](https://ghfast.top/https://github.com/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/WireLoom_${{ needs.verify.outputs.version }}_x64-portable.exe) | 免安装单文件，双击即用 | ❌（手动替换） |
+            | **macOS (M芯片 & Intel)** | **通用安装版（推荐）** | [GitHub 下载](https://github.com/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/WireLoom_${{ needs.verify.outputs.version }}_universal.dmg) · [国内加速](https://ghfast.top/https://github.com/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/WireLoom_${{ needs.verify.outputs.version }}_universal.dmg) | Apple Silicon 与 Intel 通用，打开后请拖入 **Applications** 目录 | ✅ |
 
-            - **macOS**：请务必把 `WireLoom.app` 拖入 `/Applications` 后再运行，**不要直接从 DMG 或下载目录双击运行**（否则会触发 macOS 临时隔离路径运行，导致应用内自动更新失败或与旧版本混淆）。如首次打开提示“已损坏 / 无法验证开发者”，请在终端执行：
+            > **怎么选？** Windows 日常使用直接选 **安装版**（支持一键检查更新）；macOS 所有机型统一选 **通用安装版 (.dmg)**。
+
+            ### 首次安装提示
+
+            - **macOS**：请务必把 `WireLoom.app` 拖入 `/Applications` 后再运行，**不要直接从 DMG 或下载目录双击运行**（否则会触发 macOS 临时隔离路径，导致应用内自动更新失败）。如首次打开提示“已损坏 / 无法验证开发者”，在终端执行：
               ```bash
               xattr -cr /Applications/WireLoom.app
               ```
             - **Windows**：若 SmartScreen 提示“Windows 已保护你的电脑”，点击「更多信息 → 仍要运行」即可。
 
-            ### 附件说明（以下文件无需普通用户手动下载）
+            <details>
+            <summary>技术附件说明（<code>latest.json</code> / <code>.sig</code> / <code>.app.tar.gz</code> / <code>SHA256SUMS.txt</code>，普通用户无需手动下载）</summary>
 
-            - `*.tar.gz`、`*.sig`、`latest.json`：仅供 WireLoom 应用内「检查更新」自动拉取与签名校验使用。
-            - `SHA256SUMS.txt`：各安装包 SHA-256 完整性校验哈希。
+            - `latest.json`、`*.sig`、`WireLoom_universal.app.tar.gz`：仅供 WireLoom 应用内「检查更新」自动拉取与数字签名校验使用，请勿当作安装包手动下载。
+            - `SHA256SUMS.txt`：各安装包的 SHA-256 完整性校验哈希。
+            - `Source code (zip / tar.gz)`：GitHub 自动打包的仓库源码。
+
+            </details>
           releaseDraft: ${{ needs.verify.outputs.draft == 'true' }}
           prerelease: false
           args: ${{ steps.tauri_args.outputs.args }}
@@ -227,3 +235,51 @@ jobs:
           sha256sum "${FILES[@]}" | sort -k2 > SHA256SUMS.txt
           cat SHA256SUMS.txt
           gh release upload "$TAG" SHA256SUMS.txt --clobber
+
+      - name: Label release assets for human readability
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Query the releases list (instead of /releases/tags/$TAG) so draft
+          # releases are found as well. Updating `label` only changes how GitHub
+          # renders the link text in the Assets list; `name` and
+          # `browser_download_url` stay untouched for Tauri Updater compatibility.
+          ASSETS=$(gh api "repos/${REPO}/releases?per_page=30" \
+            --jq "([.[] | select(.tag_name == \"${TAG}\")][0].assets // [])[] | \"\(.id)\t\(.name)\"")
+
+          while IFS=$'\t' read -r asset_id asset_name; do
+            [ -n "${asset_id:-}" ] || continue
+            label=""
+            case "$asset_name" in
+              *_universal.dmg)
+                label="macOS 通用安装版 (M芯片 & Intel · 推荐) — ${asset_name}"
+                ;;
+              *_x64-setup.exe)
+                label="Windows 64位 安装版 (推荐 · 支持自动更新) — ${asset_name}"
+                ;;
+              *_x64-portable.exe)
+                label="Windows 64位 便携版 (免安装单文件) — ${asset_name}"
+                ;;
+              SHA256SUMS.txt)
+                label="[文件校验] SHA256SUMS.txt"
+                ;;
+              latest.json)
+                label="[无需手动下载 · 自动更新清单] latest.json"
+                ;;
+              *.app.tar.gz)
+                label="[无需手动下载 · macOS 自动更新包] ${asset_name}"
+                ;;
+              *.sig)
+                label="[无需手动下载 · 更新签名] ${asset_name}"
+                ;;
+            esac
+            if [ -n "$label" ]; then
+              echo "Labeling asset ${asset_id} (${asset_name}) -> ${label}"
+              gh api -X PATCH "repos/${REPO}/releases/assets/${asset_id}" \
+                -f label="${label}" >/dev/null || true
+            fi
+          done <<< "$ASSETS"

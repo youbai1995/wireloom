@@ -207,6 +207,11 @@ struct FileState {
 struct Snapshot {
     before: Vec<FileState>,
     applied: Vec<FileState>,
+    /// Plaintext gateway token corresponding to `applied`, so re-syncing can
+    /// preserve a `__sealed__:v1:` key written by Claude Desktop 4.4212+ when
+    /// the token hasn't changed, while still rewriting if the token rotated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credential: Option<String>,
 }
 
 fn read_state(path: &Path) -> anyhow::Result<FileState> {
@@ -433,10 +438,13 @@ fn prepare_objects(
         .collect())
 }
 
+const API_KEY_FIELD: &str = "inferenceGatewayApiKey";
+const SEALED_VALUE_PREFIX: &str = "__sealed__:";
+
 const PROFILE_FIELDS: &[&str] = &[
     "inferenceProvider",
     "inferenceGatewayBaseUrl",
-    "inferenceGatewayApiKey",
+    API_KEY_FIELD,
     "inferenceGatewayAuthScheme",
     "inferenceCredentialKind",
     "disableDeploymentModeChooser",
@@ -446,6 +454,24 @@ const PROFILE_FIELDS: &[&str] = &[
 ];
 const EGRESS_FIELD: &str = "coworkEgressAllowedHosts";
 const IMPORT_FIELD: &str = "claudeAiImport";
+
+/// Claude Desktop 4.4212.0+ seals `inferenceGatewayApiKey` at rest via
+/// Electron `safeStorage` (`__sealed__:v1:<base64>`, matching Magpie #4337).
+fn is_sealed_api_key_str(raw: &str) -> bool {
+    let Some(rest) = raw.strip_prefix(SEALED_VALUE_PREFIX) else {
+        return false;
+    };
+    let Some((version, payload)) = rest.split_once(':') else {
+        return false;
+    };
+    !version.is_empty()
+        && version.bytes().all(|b| b.is_ascii_alphanumeric())
+        && !payload.trim().is_empty()
+}
+
+fn is_sealed_api_key(value: Option<&Value>) -> bool {
+    value.and_then(Value::as_str).is_some_and(is_sealed_api_key_str)
+}
 
 fn replace_field(object: &mut Value, key: &str, value: Option<&Value>) {
     let object = object.as_object_mut().unwrap();
@@ -463,8 +489,16 @@ fn check_field(
     applied: &Value,
     current: &Value,
 ) -> anyhow::Result<()> {
+    let sealed_in_place = key == API_KEY_FIELD
+        && applied
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+        && is_sealed_api_key(current.get(key));
     anyhow::ensure!(
-        current.get(key) == applied.get(key) || current.get(key) == before.get(key),
+        current.get(key) == applied.get(key)
+            || current.get(key) == before.get(key)
+            || sealed_in_place,
         "Desktop 代理字段已被其他程序修改，拒绝覆盖：{} /{}；原备份已保留",
         path.display(),
         key
@@ -647,7 +681,7 @@ fn sync_at(
     let objects = read_objects(paths, &current)?;
     our_entry(&objects[3])?;
     let old_backup = read_state(&paths.snapshot)?;
-    let before = if old_backup.existed {
+    let (before, effective_api_key) = if old_backup.existed {
         let previous = backup(paths)?;
         restore_objects(paths, &previous, &objects)?;
         let mut before = previous.before;
@@ -664,12 +698,34 @@ fn sync_at(
                 bytes: serde_json::to_vec_pretty(&original)?,
             };
         }
-        before
+        // If Claude Desktop 4.4212+ already sealed our active token at rest,
+        // keep the sealed value intact instead of rewriting it in plaintext on
+        // every sync (matching Magpie #4337). If our gateway token changed,
+        // write the new plaintext so Desktop re-seals the rotated token.
+        let previous_credential = previous.credential.as_deref().or_else(|| {
+            applied_profile
+                .get(API_KEY_FIELD)
+                .and_then(Value::as_str)
+                .filter(|s| !is_sealed_api_key_str(s))
+        });
+        let api_key = match objects[2].get(API_KEY_FIELD).and_then(Value::as_str) {
+            Some(live)
+                if is_sealed_api_key_str(live) && previous_credential == Some(credential) =>
+            {
+                live.to_string()
+            }
+            _ => credential.to_string(),
+        };
+        (before, api_key)
     } else {
-        current.clone()
+        (current.clone(), credential.to_string())
     };
-    let applied = prepare_objects(objects, provider, port, credential)?;
-    let snapshot = Snapshot { before, applied };
+    let applied = prepare_objects(objects, provider, port, &effective_api_key)?;
+    let snapshot = Snapshot {
+        before,
+        applied,
+        credential: Some(credential.to_string()),
+    };
     save_backup(paths, &snapshot)?;
     if let Err(error) = write_changes(paths, &current, &snapshot.applied) {
         if old_backup.existed
@@ -942,6 +998,7 @@ mod tests {
             &Snapshot {
                 before,
                 applied: staged,
+                credential: None,
             },
         )
         .unwrap();
@@ -1202,6 +1259,116 @@ mod tests {
         );
         restore_at(&paths).unwrap();
         assert_eq!(std::fs::read(&paths.profile).unwrap(), original);
+        let _ = std::fs::remove_dir_all(paths.snapshot.parent().unwrap());
+    }
+
+    /// Claude Desktop 4.4212.0+ seals `inferenceGatewayApiKey` at rest via
+    /// Electron `safeStorage` (`__sealed__:v1:<base64>`). Re-syncing and
+    /// restoring must accept it (even against a legacy snapshot without the
+    /// `credential` field) and preserve the sealed value when the gateway token
+    /// has not changed.
+    #[test]
+    fn sealed_api_key_survives_resync_and_restore() {
+        let (paths, mut provider) = fixture();
+        let original = br#"{"userSetting":true}"#;
+        atomic_write(&paths.profile, original).unwrap();
+        sync_at(&paths, &provider, TEST_PORT, TEST_CRED).unwrap();
+
+        // Simulate a legacy snapshot created before the `credential` field existed.
+        let mut legacy_snapshot = backup(&paths).unwrap();
+        legacy_snapshot.credential = None;
+        save_backup(&paths, &legacy_snapshot).unwrap();
+
+        // Simulate Claude Desktop 4.4212+ sealing the plaintext key on disk.
+        let sealed_v1 = "__sealed__:v1:AQAAANCMnd8BFdERjHoAwE/sealed-token-blob==";
+        let mut profile = read_object(&paths.profile).unwrap();
+        profile[API_KEY_FIELD] = json!(sealed_v1);
+        atomic_write(&paths.profile, &serde_json::to_vec_pretty(&profile).unwrap()).unwrap();
+
+        // Re-sync with updated model and port: must succeed and keep the sealed key intact.
+        provider.model = "glm-5.3".into();
+        sync_at(&paths, &provider, 10354, TEST_CRED).unwrap();
+        let synced = read_object(&paths.profile).unwrap();
+        assert_eq!(synced[API_KEY_FIELD], json!(sealed_v1));
+        assert_eq!(
+            synced["inferenceGatewayBaseUrl"],
+            "http://127.0.0.1:10354/claude-desktop"
+        );
+        assert_eq!(
+            synced["inferenceModels"][0]["labelOverride"],
+            "glm-5.3 (Sonnet)"
+        );
+
+        // If Desktop re-seals into a new ciphertext later, subsequent syncs and restore still work.
+        let sealed_again = "__sealed__:v1:AQAAANCMnd8BFdERjHoAwE/re-sealed-blob==";
+        let mut profile = read_object(&paths.profile).unwrap();
+        profile[API_KEY_FIELD] = json!(sealed_again);
+        atomic_write(&paths.profile, &serde_json::to_vec_pretty(&profile).unwrap()).unwrap();
+
+        provider.model = "kimi-k3".into();
+        sync_at(&paths, &provider, 10354, TEST_CRED).unwrap();
+        assert_eq!(
+            read_object(&paths.profile).unwrap()[API_KEY_FIELD],
+            json!(sealed_again)
+        );
+
+        restore_at(&paths).unwrap();
+        assert_eq!(std::fs::read(&paths.profile).unwrap(), original);
+        assert!(!paths.snapshot.exists());
+        let _ = std::fs::remove_dir_all(paths.snapshot.parent().unwrap());
+    }
+
+    #[test]
+    fn sealed_api_key_rewrites_when_gateway_token_rotates() {
+        let (paths, provider) = fixture();
+        sync_at(&paths, &provider, TEST_PORT, TEST_CRED).unwrap();
+
+        let sealed = "__sealed__:v1:AQAAANCMnd8BFdERjHoAwE/old-token-blob==";
+        let mut profile = read_object(&paths.profile).unwrap();
+        profile[API_KEY_FIELD] = json!(sealed);
+        atomic_write(&paths.profile, &serde_json::to_vec_pretty(&profile).unwrap()).unwrap();
+
+        // Rotating the local gateway token must push the new plaintext token so Desktop re-seals it.
+        sync_at(&paths, &provider, TEST_PORT, "rotated-gateway-token").unwrap();
+        assert_eq!(
+            read_object(&paths.profile).unwrap()[API_KEY_FIELD],
+            json!("rotated-gateway-token")
+        );
+        restore_at(&paths).unwrap();
+        assert!(!paths.profile.exists());
+        let _ = std::fs::remove_dir_all(paths.snapshot.parent().unwrap());
+    }
+
+    #[test]
+    fn plaintext_or_malformed_api_key_tampering_still_fails() {
+        let (paths, provider) = fixture();
+        sync_at(&paths, &provider, TEST_PORT, TEST_CRED).unwrap();
+
+        for tampered in ["sk-external-hijack", "__sealed__:", "__sealed__:v1:"] {
+            let mut profile = read_object(&paths.profile).unwrap();
+            profile[API_KEY_FIELD] = json!(tampered);
+            atomic_write(&paths.profile, &serde_json::to_vec_pretty(&profile).unwrap()).unwrap();
+            for result in [
+                sync_at(&paths, &provider, TEST_PORT, TEST_CRED),
+                restore_at(&paths),
+            ] {
+                assert!(
+                    result.unwrap_err().to_string().contains(API_KEY_FIELD),
+                    "expected conflict for tampered value {tampered:?}"
+                );
+            }
+        }
+
+        // A sealed key does not bypass conflict detection on other gateway fields.
+        let mut profile = read_object(&paths.profile).unwrap();
+        profile[API_KEY_FIELD] = json!("__sealed__:v1:AQAAANCMnd8BFdERjHoAwE/blob==");
+        profile["inferenceGatewayBaseUrl"] = json!("https://external.example");
+        atomic_write(&paths.profile, &serde_json::to_vec_pretty(&profile).unwrap()).unwrap();
+        assert!(sync_at(&paths, &provider, TEST_PORT, TEST_CRED)
+            .unwrap_err()
+            .to_string()
+            .contains("inferenceGatewayBaseUrl"));
+
         let _ = std::fs::remove_dir_all(paths.snapshot.parent().unwrap());
     }
 }

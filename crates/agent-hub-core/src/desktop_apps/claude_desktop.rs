@@ -5,6 +5,12 @@ use std::path::{Path, PathBuf};
 const TOOL_ID: &str = "claude-desktop";
 const WINDOWS_URL: &str = "https://claude.ai/api/desktop/win32/x64/msix/latest/redirect";
 const MACOS_URL: &str = "https://claude.ai/api/desktop/darwin/universal/dmg/latest/redirect";
+#[cfg(target_os = "macos")]
+const MACOS_RELEASES_JSON_URL: &str =
+    "https://downloads.claude.ai/releases/darwin/universal/RELEASES.json";
+#[cfg(any(target_os = "macos", test))]
+const MACOS_RELEASES_PREFIX: &str =
+    "https://downloads.claude.ai/releases/darwin/universal/";
 
 fn progress(sink: &ProgressSink, message: impl Into<String>) {
     let _ = sink.send(InstallProgress {
@@ -79,6 +85,63 @@ fn validate_installer_content(path: &Path, extension: &str) -> anyhow::Result<()
     Ok(())
 }
 
+/// Extracts the direct `.dmg` download URL from Anthropic's official macOS
+/// `RELEASES.json` feed on `downloads.claude.ai` (converting the `.zip`
+/// auto-update payload URL to its sibling `.dmg` installer). This endpoint is
+/// hosted directly on GCS without Cloudflare bot challenges on `claude.ai`.
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_releases_dmg_url(json: &serde_json::Value) -> Option<String> {
+    let current = json
+        .get("currentRelease")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let releases = json.get("releases")?.as_array()?;
+
+    let preferred = current.and_then(|ver| {
+        releases
+            .iter()
+            .find(|r| r.get("version").and_then(|v| v.as_str()) == Some(ver))
+    });
+    let entry = preferred.or_else(|| releases.first())?;
+    let raw_url = entry
+        .pointer("/updateTo/url")
+        .and_then(|v| v.as_str())?
+        .trim();
+
+    if !raw_url.starts_with(MACOS_RELEASES_PREFIX) {
+        return None;
+    }
+    if let Some(prefix) = raw_url.strip_suffix(".zip") {
+        return Some(format!("{prefix}.dmg"));
+    }
+    if raw_url.ends_with(".dmg") {
+        return Some(raw_url.to_string());
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+async fn resolve_macos_direct_dmg_url(clients: &[(String, reqwest::Client)]) -> Option<String> {
+    for (_, client) in clients {
+        if let Ok(resp) = client
+            .get(MACOS_RELEASES_JSON_URL)
+            .timeout(std::time::Duration::from_secs(8))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    if let Some(url) = parse_macos_releases_dmg_url(&json) {
+                        return Some(url);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 async fn download_installer(sink: &ProgressSink, mirror: Option<&str>) -> anyhow::Result<PathBuf> {
     let (official, extension) = installer_spec()?;
     if let Some(url) = mirror {
@@ -96,9 +159,9 @@ async fn download_installer(sink: &ProgressSink, mirror: Option<&str>) -> anyhow
         &["Claude-Desktop-darwin-universal.dmg", "Claude.dmg"]
     };
 
-    let mut candidate_sources: Vec<(String, String)> = Vec::new();
+    let mut candidate_sources: Vec<(String, String, Option<String>)> = Vec::new();
     if let Some(url) = mirror {
-        candidate_sources.push(("备用地址".to_string(), url.to_string()));
+        candidate_sources.push(("备用地址".to_string(), url.to_string(), None));
     }
     for (_, client) in &clients {
         if let Ok(asset) =
@@ -106,15 +169,19 @@ async fn download_installer(sink: &ProgressSink, mirror: Option<&str>) -> anyhow
                 .await
         {
             for (lbl, u) in crate::download_util::github_release_candidate_urls(&asset.url) {
-                candidate_sources.push((format!("镜像源 ({lbl})"), u));
+                candidate_sources.push((format!("镜像源 ({lbl})"), u, asset.sha256.clone()));
             }
             break;
         }
     }
-    candidate_sources.push(("官网".to_string(), official.to_string()));
+    #[cfg(target_os = "macos")]
+    if let Some(direct_dmg) = resolve_macos_direct_dmg_url(&clients).await {
+        candidate_sources.push(("Anthropic 官方 CDN".to_string(), direct_dmg, None));
+    }
+    candidate_sources.push(("官网".to_string(), official.to_string(), None));
 
     let mut errors = Vec::new();
-    for (label, url) in &candidate_sources {
+    for (label, url, expected_sha256) in &candidate_sources {
         for (net_label, client) in &clients {
             progress(
                 sink,
@@ -128,6 +195,9 @@ async fn download_installer(sink: &ProgressSink, mirror: Option<&str>) -> anyhow
             )
             .await
             .and_then(|()| {
+                if let Some(ref sha256) = expected_sha256 {
+                    crate::download_util::verify_file_sha256(&partial, sha256)?;
+                }
                 validate_installer_content(&partial, extension)?;
                 std::fs::rename(&partial, &dest)?;
                 Ok(())
@@ -479,5 +549,39 @@ mod tests {
     fn official_download_is_not_windows_bootstrapper() {
         assert!(WINDOWS_URL.ends_with("/msix/latest/redirect"));
         assert!(MACOS_URL.ends_with("/dmg/latest/redirect"));
+    }
+
+    #[test]
+    fn parses_macos_direct_dmg_from_releases_json() {
+        let feed = serde_json::json!({
+            "currentRelease": "19.39161.8",
+            "releases": [
+                {
+                    "version": "19.39161.7",
+                    "updateTo": {
+                        "url": "https://downloads.claude.ai/releases/darwin/universal/19.39161.7/Claude-old.zip"
+                    }
+                },
+                {
+                    "version": "19.39161.8",
+                    "updateTo": {
+                        "url": "https://downloads.claude.ai/releases/darwin/universal/19.39161.8/Claude-12f85a5da9cdb4a74c9007de217bc50cf2858d31.zip"
+                    }
+                }
+            ]
+        });
+        assert_eq!(
+            parse_macos_releases_dmg_url(&feed).as_deref(),
+            Some("https://downloads.claude.ai/releases/darwin/universal/19.39161.8/Claude-12f85a5da9cdb4a74c9007de217bc50cf2858d31.dmg")
+        );
+
+        let untrusted = serde_json::json!({
+            "currentRelease": "1.0.0",
+            "releases": [{
+                "version": "1.0.0",
+                "updateTo": { "url": "https://evil.example/Claude.zip" }
+            }]
+        });
+        assert!(parse_macos_releases_dmg_url(&untrusted).is_none());
     }
 }

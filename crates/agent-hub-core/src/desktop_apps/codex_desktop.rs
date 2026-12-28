@@ -11,6 +11,83 @@ fn progress(progress: &ProgressSink, message: impl Into<String>) {
     });
 }
 
+#[cfg(any(windows, target_os = "macos", test))]
+#[derive(Debug, Clone)]
+struct DownloadCandidate {
+    label: String,
+    url: String,
+    sha256: Option<String>,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+const MIN_INSTALLER_BYTES: u64 = 1024 * 1024;
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn expand_mirror_candidates(
+    asset: &crate::download_util::MirrorAssetInfo,
+) -> Vec<DownloadCandidate> {
+    crate::download_util::github_release_candidate_urls(&asset.url)
+        .into_iter()
+        .map(|(lbl, url)| DownloadCandidate {
+            label: format!("镜像源 ({lbl})"),
+            url,
+            sha256: asset.sha256.clone(),
+        })
+        .collect()
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+async fn download_candidate_to_file(
+    clients: &[(String, reqwest::Client)],
+    candidates: &[DownloadCandidate],
+    dest: &Path,
+    sink: &ProgressSink,
+    display_name: &str,
+) -> anyhow::Result<()> {
+    let partial = dest.with_extension("partial");
+    let mut errors = Vec::new();
+
+    for candidate in candidates {
+        for (net_label, client) in clients {
+            progress(
+                sink,
+                format!("正在从 {} ({net_label}) 下载 {display_name}...", candidate.label),
+            );
+            let res = crate::download_util::download_parallel(
+                client,
+                &candidate.url,
+                &partial,
+                crate::download_util::progress_reporter(TOOL_ID, sink.clone()),
+            )
+            .await
+            .and_then(|()| {
+                let actual = std::fs::metadata(&partial)?.len();
+                anyhow::ensure!(
+                    actual >= MIN_INSTALLER_BYTES,
+                    "下载的安装包文件过小或不完整 ({actual} 字节)"
+                );
+                if let Some(ref expected_sha256) = candidate.sha256 {
+                    crate::download_util::verify_file_sha256(&partial, expected_sha256)?;
+                }
+                if dest.exists() {
+                    let _ = std::fs::remove_file(dest);
+                }
+                std::fs::rename(&partial, dest)?;
+                Ok(())
+            });
+            match res {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    let _ = std::fs::remove_file(&partial);
+                    errors.push(format!("{}({net_label}): {e}", candidate.label));
+                }
+            }
+        }
+    }
+
+    anyhow::bail!("下载 {display_name} 失败（{}）", errors.join("；"))
+}
+
 // ---------------------------------------------------------------------
 // Windows: distributed as an MSIX through the Microsoft Store (product id
 // 9PLM9XGG6VKS). As of the 2026-07 ChatGPT/Codex brand merge the Store
@@ -149,56 +226,89 @@ mod windows_impl {
         })
     }
 
-    async fn resolve_package(
-        client: &reqwest::Client,
+    async fn download_installer(
+        clients: &[(String, reqwest::Client)],
+        dest_dir: &Path,
         sink: &ProgressSink,
-    ) -> anyhow::Result<ResolvedPackage> {
-        let unified_repo = crate::download_util::mirror_repo();
-        if let Ok(asset) = crate::download_util::resolve_github_mirror_asset(
-            client,
-            &unified_repo,
-            &["Codex-Desktop-win32-x64.msix", "OpenAI.Codex.msix"],
-        )
-        .await
-        {
-            return Ok(ResolvedPackage {
-                version: asset.version,
-                download_url: asset.url,
-            });
-        }
-        match resolve_via_ms_store(client).await {
-            Ok(pkg) => Ok(pkg),
-            Err(err) => {
-                progress(sink, format!("官方接口解析失败（{err}），改用镜像源..."));
-                resolve_via_mirror(client).await
-            }
-        }
-    }
+    ) -> anyhow::Result<PathBuf> {
+        let mut errors = Vec::new();
 
-    async fn download_to_file(
-        client: &reqwest::Client,
-        url: &str,
-        dest: &Path,
-        sink: &ProgressSink,
-    ) -> anyhow::Result<()> {
-        let mut last_err = None;
-        for (label, candidate_url) in crate::download_util::github_release_candidate_urls(url) {
-            let res = crate::download_util::download_parallel(
+        // 1. Unified GitHub Release Mirror repository (`youbai1995/ai-agent-mirrors`)
+        //    with domestic GHProxy acceleration + SHA-256 verification
+        let unified_repo = crate::download_util::mirror_repo();
+        for (_, client) in clients {
+            if let Ok(asset) = crate::download_util::resolve_github_mirror_asset(
                 client,
-                &candidate_url,
-                dest,
-                crate::download_util::progress_reporter(TOOL_ID, sink.clone()),
+                &unified_repo,
+                &["Codex-Desktop-win32-x64.msix", "OpenAI.Codex.msix"],
             )
-            .await;
-            match res {
-                Ok(()) => return Ok(()),
-                Err(e) => {
-                    let _ = std::fs::remove_file(dest);
-                    last_err = Some(anyhow::anyhow!("{label}: {e}"));
+            .await
+            {
+                let msix_path = dest_dir.join(format!("OpenAI.Codex_{}.msix", asset.version));
+                let candidates = expand_mirror_candidates(&asset);
+                let label = format!("Codex 桌面版 {}（体积较大，请耐心等待）", asset.version);
+                match download_candidate_to_file(clients, &candidates, &msix_path, sink, &label)
+                    .await
+                {
+                    Ok(()) => return Ok(msix_path),
+                    Err(e) => errors.push(format!("统一镜像源: {e}")),
                 }
+                break;
             }
         }
-        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("下载失败")))
+
+        // 2. Microsoft Store direct DisplayCatalog API
+        for (_, client) in clients {
+            match resolve_via_ms_store(client).await {
+                Ok(pkg) => {
+                    let msix_path = dest_dir.join(format!("OpenAI.Codex_{}.msix", pkg.version));
+                    let candidates = vec![DownloadCandidate {
+                        label: "Microsoft Store 官方源".to_string(),
+                        url: pkg.download_url,
+                        sha256: None,
+                    }];
+                    let label = format!("Codex 桌面版 {}（体积较大，请耐心等待）", pkg.version);
+                    match download_candidate_to_file(clients, &candidates, &msix_path, sink, &label)
+                        .await
+                    {
+                        Ok(()) => return Ok(msix_path),
+                        Err(e) => errors.push(format!("Microsoft Store: {e}")),
+                    }
+                    break;
+                }
+                Err(e) => errors.push(format!("Microsoft Store 解析: {e}")),
+            }
+        }
+
+        // 3. Community mirror fallback (`NNNaughtyDog/codex-desktop-mirror-plus`)
+        progress(sink, "官方源不可用，改用社区镜像源...");
+        for (_, client) in clients {
+            match resolve_via_mirror(client).await {
+                Ok(pkg) => {
+                    let msix_path = dest_dir.join(format!("OpenAI.Codex_{}.msix", pkg.version));
+                    let candidates: Vec<DownloadCandidate> =
+                        crate::download_util::github_release_candidate_urls(&pkg.download_url)
+                            .into_iter()
+                            .map(|(lbl, url)| DownloadCandidate {
+                                label: format!("社区镜像 ({lbl})"),
+                                url,
+                                sha256: None,
+                            })
+                            .collect();
+                    let label = format!("Codex 桌面版 {}（体积较大，请耐心等待）", pkg.version);
+                    match download_candidate_to_file(clients, &candidates, &msix_path, sink, &label)
+                        .await
+                    {
+                        Ok(()) => return Ok(msix_path),
+                        Err(e) => errors.push(format!("社区镜像: {e}")),
+                    }
+                    break;
+                }
+                Err(e) => errors.push(format!("社区镜像解析: {e}")),
+            }
+        }
+
+        anyhow::bail!("下载 Codex 桌面版失败（{}）", errors.join("；"))
     }
 
     /// Drains a child process's stdout/stderr and returns the captured
@@ -308,25 +418,13 @@ mod windows_impl {
     }
 
     pub async fn install(sink: ProgressSink) -> anyhow::Result<DesktopAppInfo> {
-        let client = reqwest::Client::builder()
-            .user_agent("agent-hub-desktop-installer")
-            .build()?;
+        let clients = crate::download_util::candidate_http_clients(900);
+        anyhow::ensure!(!clients.is_empty(), "无法初始化 HTTP 客户端");
 
         progress(&sink, "解析 Codex 桌面版下载地址...");
-        let pkg = resolve_package(&client, &sink).await?;
-
         let dest_dir = crate::tools_dir()?.join("codex-desktop");
         std::fs::create_dir_all(&dest_dir)?;
-        let msix_path = dest_dir.join(format!("OpenAI.Codex_{}.msix", pkg.version));
-
-        progress(
-            &sink,
-            format!(
-                "下载 Codex 桌面版 {}（体积较大，请耐心等待）...",
-                pkg.version
-            ),
-        );
-        download_to_file(&client, &pkg.download_url, &msix_path, &sink).await?;
+        let msix_path = download_installer(&clients, &dest_dir, &sink).await?;
 
         progress(&sink, "安装中（Add-AppxPackage）...");
         let command = format!("Add-AppxPackage -Path \"{}\"", msix_path.display());
@@ -401,33 +499,55 @@ mod macos_impl {
     }
 
     pub async fn install(sink: ProgressSink) -> anyhow::Result<DesktopAppInfo> {
-        let client = reqwest::Client::builder()
-            .user_agent("agent-hub-desktop-installer")
-            .build()?;
+        let clients = crate::download_util::candidate_http_clients(900);
+        anyhow::ensure!(!clients.is_empty(), "无法初始化 HTTP 客户端");
 
-        progress(&sink, "下载 ChatGPT/Codex 桌面版...");
+        progress(&sink, "解析 ChatGPT/Codex 桌面版下载地址...");
         let dest_dir = crate::tools_dir()?.join("codex-desktop");
         std::fs::create_dir_all(&dest_dir)?;
         let dmg_path = dest_dir.join("ChatGPT_Desktop_latest.dmg");
-        crate::download_util::download_parallel(
-            &client,
-            DMG_URL,
-            &dmg_path,
-            crate::download_util::progress_reporter(TOOL_ID, sink.clone()),
-        )
-        .await?;
 
-        let mount_point = dest_dir.join("mount");
+        let mirror_repo = crate::download_util::mirror_repo();
+        let mut candidates = Vec::new();
+        let mut display_name = "ChatGPT/Codex 桌面版".to_string();
+        for (_, client) in &clients {
+            if let Ok(asset) = crate::download_util::resolve_github_mirror_asset(
+                client,
+                &mirror_repo,
+                &[
+                    "Codex-Desktop-darwin.dmg",
+                    "ChatGPT_Desktop_public_latest.dmg",
+                ],
+            )
+            .await
+            {
+                if !asset.version.is_empty() && asset.version != "latest" {
+                    display_name = format!("ChatGPT/Codex 桌面版 {}", asset.version);
+                }
+                candidates.extend(expand_mirror_candidates(&asset));
+                break;
+            }
+        }
+        candidates.push(DownloadCandidate {
+            label: "OpenAI 官方源".to_string(),
+            url: DMG_URL.to_string(),
+            sha256: None,
+        });
+
+        download_candidate_to_file(&clients, &candidates, &dmg_path, &sink, &display_name).await?;
+
+        let mount_point = dest_dir.join(format!("mount-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&mount_point)?;
 
         progress(&sink, "挂载安装包...");
         let attach = tokio::process::Command::new("hdiutil")
-            .args(["attach", "-nobrowse", "-mountpoint"])
+            .args(["attach", "-nobrowse", "-readonly", "-mountpoint"])
             .arg(&mount_point)
             .arg(&dmg_path)
             .output()
             .await?;
         if !attach.status.success() {
+            let _ = std::fs::remove_dir_all(&mount_point);
             anyhow::bail!(
                 "hdiutil attach failed: {}",
                 String::from_utf8_lossy(&attach.stderr)
@@ -462,6 +582,7 @@ mod macos_impl {
             .arg(&mount_point)
             .output()
             .await;
+        let _ = std::fs::remove_dir_all(&mount_point);
 
         app_source?;
         if !copy_result {
@@ -526,3 +647,23 @@ pub use macos_impl::{detect, install, launch, restart, uninstall};
 pub use unsupported_impl::{detect, install, launch, restart, uninstall};
 #[cfg(windows)]
 pub use windows_impl::{detect, install, launch, restart, uninstall};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expands_mirror_asset_preserving_sha256_and_ghproxy_order() {
+        let asset = crate::download_util::MirrorAssetInfo {
+            version: "26.1218.6710.0".to_string(),
+            url: "https://github.com/youbai1995/ai-agent-mirrors/releases/download/sync-20261227/Codex-Desktop-darwin.dmg".to_string(),
+            sha256: Some("49b33cadd2ec659b76352384f7ebd332a7ec7029663365a9f720f4a251d3b8d1".to_string()),
+        };
+        let expanded = expand_mirror_candidates(&asset);
+        assert!(expanded.len() >= 3);
+        assert!(expanded[0].label.starts_with("镜像源 ("));
+        assert!(expanded[0].url.contains("github.com/youbai1995/ai-agent-mirrors"));
+        assert_eq!(expanded.last().unwrap().url, asset.url);
+        assert!(expanded.iter().all(|c| c.sha256 == asset.sha256));
+    }
+}

@@ -114,7 +114,7 @@ struct MirrorManifestEntry {
 }
 
 /// Resolves an asset from a GitHub Release repository (`repo`, e.g.
-/// `"youbai1995/wireloom-mirrors"`):
+/// `"youbai1995/ai-agent-mirrors"`):
 /// 1. First checks `manifest.json` via jsDelivr CDN (`fastly.jsdelivr.net`) so
 ///    mainland China clients get instant metadata without hitting GitHub API
 ///    rate limits;
@@ -206,6 +206,41 @@ pub async fn resolve_github_mirror_asset(
     }
 
     anyhow::bail!("仓库 {repo} 中未找到匹配的安装包 ({})", asset_names.join(" / "))
+}
+
+/// Streams `path` from disk and verifies its SHA-256 digest against
+/// `expected_hex` (case-insensitive, optional `"sha256:"` prefix).
+pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let expected = expected_hex
+        .trim()
+        .strip_prefix("sha256:")
+        .unwrap_or(expected_hex.trim());
+    anyhow::ensure!(!expected.is_empty(), "SHA-256 校验值为空");
+
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut actual_hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut actual_hex, "{b:02x}");
+    }
+    anyhow::ensure!(
+        actual_hex.eq_ignore_ascii_case(expected),
+        "安装包 SHA-256 校验失败：预期 {expected}，实际 {actual_hex}"
+    );
+    Ok(())
 }
 
 /// Formats a byte count into a compact human-readable size (`MB`, `KB`, or `B`).
@@ -629,5 +664,23 @@ mod tests {
             .iter()
             .any(|(_, u)| u.starts_with("https://ghfast.top/https://github.com/")));
         assert_eq!(candidates.last().unwrap().1, raw);
+    }
+
+    #[test]
+    fn verifies_file_sha256_streaming() {
+        let path = std::env::temp_dir()
+            .join(format!("agent-hub-sha256-test-{}.bin", uuid::Uuid::new_v4()));
+        std::fs::write(&path, b"wireloom-mirror-payload").unwrap();
+        // echo -n "wireloom-mirror-payload" | sha256sum
+        use sha2::{Digest, Sha256};
+        let mut expected = String::new();
+        for b in Sha256::digest(b"wireloom-mirror-payload") {
+            use std::fmt::Write;
+            let _ = write!(&mut expected, "{b:02x}");
+        }
+        assert!(super::verify_file_sha256(&path, &expected).is_ok());
+        assert!(super::verify_file_sha256(&path, &format!("sha256:{}", expected.to_uppercase())).is_ok());
+        assert!(super::verify_file_sha256(&path, "0000").is_err());
+        let _ = std::fs::remove_file(&path);
     }
 }

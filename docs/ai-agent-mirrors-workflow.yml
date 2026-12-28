@@ -38,45 +38,80 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+          # Remove any downloaded file smaller than 1 MB (e.g. Cloudflare HTML challenge page)
+          clean_invalid_files() {
+            for f in dist/*; do
+              [ -e "$f" ] || continue
+              size=$(stat -c%s "$f" 2>/dev/null || echo 0)
+              if [ "$size" -lt 1048576 ]; then
+                echo "Removing invalid/incomplete file: $f ($size bytes)"
+                rm -f "$f"
+              fi
+            done
+          }
 
           # 1. Google Antigravity Desktop
           echo "==> Checking Google Antigravity Desktop..."
-          AGY_HTML=$(curl -fsSL "https://antigravity.google/download")
+          AGY_HTML=$(curl -fsSL -A "$UA" "https://antigravity.google/download")
           AGY_WIN_URL=$(echo "$AGY_HTML" | grep -oE 'https://storage\.googleapis\.com/antigravity-public/antigravity-hub/[^"'\''<> ]+/windows-x64/Antigravity-x64\.exe' | head -n 1)
           AGY_BUILD_ID=$(echo "$AGY_WIN_URL" | sed -E 's|.*/antigravity-hub/([^/]+)/windows-x64/.*|\1|')
           AGY_DESKTOP_VER=$(echo "$AGY_BUILD_ID" | cut -d'-' -f1)
           AGY_BASE="https://storage.googleapis.com/antigravity-public/antigravity-hub/${AGY_BUILD_ID}"
 
-          curl -fL --retry 3 "${AGY_BASE}/windows-x64/Antigravity-x64.exe" -o "dist/Antigravity-x64.exe"
-          curl -fL --retry 3 "${AGY_BASE}/windows-arm/Antigravity-arm64.exe" -o "dist/Antigravity-arm64.exe" || true
-          curl -fL --retry 3 "${AGY_BASE}/darwin-arm/Antigravity.dmg" -o "dist/Antigravity-darwin-arm64.dmg"
-          curl -fL --retry 3 "${AGY_BASE}/darwin-x64/Antigravity.dmg" -o "dist/Antigravity-darwin-x64.dmg"
+          curl -fL --retry 3 -A "$UA" "${AGY_BASE}/windows-x64/Antigravity-x64.exe" -o "dist/Antigravity-x64.exe" || true
+          curl -fL --retry 3 -A "$UA" "${AGY_BASE}/windows-arm/Antigravity-arm64.exe" -o "dist/Antigravity-arm64.exe" || true
+          curl -fL --retry 3 -A "$UA" "${AGY_BASE}/darwin-arm/Antigravity.dmg" -o "dist/Antigravity-darwin-arm64.dmg" || true
+          curl -fL --retry 3 -A "$UA" "${AGY_BASE}/darwin-x64/Antigravity.dmg" -o "dist/Antigravity-darwin-x64.dmg" || true
 
           # 2. Google Antigravity CLI (`agy`)
           echo "==> Checking Google Antigravity CLI..."
-          AGY_CLI_JSON=$(curl -fsSL "https://api.github.com/repos/google-antigravity/antigravity-cli/releases/latest")
+          AGY_CLI_JSON=$(curl -fsSL -A "$UA" "https://api.github.com/repos/google-antigravity/antigravity-cli/releases/latest")
           AGY_CLI_VER=$(echo "$AGY_CLI_JSON" | jq -r '.tag_name | ltrimstr("v")')
           for ASSET in agy_cli_windows_x64.zip agy_cli_windows_arm64.zip agy_cli_mac_arm64.tar.gz agy_cli_mac_x64.tar.gz agy_cli_linux_x64.tar.gz agy_cli_linux_arm64.tar.gz; do
             URL=$(echo "$AGY_CLI_JSON" | jq -r --arg name "$ASSET" '.assets[] | select(.name == $name) | .browser_download_url')
             if [ -n "$URL" ] && [ "$URL" != "null" ]; then
-              curl -fL --retry 3 "$URL" -o "dist/${ASSET}"
+              curl -fL --retry 3 -A "$UA" "$URL" -o "dist/${ASSET}" || true
             fi
           done
 
           # 3. Claude Desktop
           echo "==> Downloading Claude Desktop..."
-          curl -fL --retry 3 "https://claude.ai/api/desktop/win32/x64/msix/latest/redirect" -o "dist/Claude-Desktop-win32-x64.msix" || true
-          curl -fL --retry 3 "https://claude.ai/api/desktop/darwin/universal/dmg/latest/redirect" -o "dist/Claude-Desktop-darwin-universal.dmg" || true
+          curl -fL --retry 3 -A "$UA" "https://claude.ai/api/desktop/win32/x64/msix/latest/redirect" -o "dist/Claude-Desktop-win32-x64.msix" || true
+
+          # macOS: resolve directly from Anthropic's official GCS CDN (RELEASES.json -> .dmg)
+          # to avoid Cloudflare bot challenges on claude.ai/api/desktop/.../redirect
+          CLAUDE_MAC_VER="latest"
+          CLAUDE_MAC_JSON=$(curl -fsSL -A "$UA" "https://downloads.claude.ai/releases/darwin/universal/RELEASES.json" || echo "{}")
+          CLAUDE_MAC_VER_PARSED=$(echo "$CLAUDE_MAC_JSON" | jq -r '.currentRelease // empty')
+          CLAUDE_MAC_ZIP_URL=$(echo "$CLAUDE_MAC_JSON" | jq -r --arg ver "$CLAUDE_MAC_VER_PARSED" '
+            (.releases // [])
+            | (map(select(.version == $ver)) + .)
+            | .[0].updateTo.url // empty
+          ')
+          if [ -n "$CLAUDE_MAC_ZIP_URL" ] && [[ "$CLAUDE_MAC_ZIP_URL" == https://downloads.claude.ai/releases/darwin/universal/*.zip ]]; then
+            CLAUDE_MAC_DMG_URL="${CLAUDE_MAC_ZIP_URL%.zip}.dmg"
+            [ -n "$CLAUDE_MAC_VER_PARSED" ] && CLAUDE_MAC_VER="$CLAUDE_MAC_VER_PARSED"
+            echo "Resolved Claude Desktop macOS ${CLAUDE_MAC_VER}: ${CLAUDE_MAC_DMG_URL}"
+            curl -fL --retry 3 -A "$UA" "$CLAUDE_MAC_DMG_URL" -o "dist/Claude-Desktop-darwin-universal.dmg" || true
+          fi
+          if [ ! -s "dist/Claude-Desktop-darwin-universal.dmg" ] || [ "$(stat -c%s "dist/Claude-Desktop-darwin-universal.dmg" 2>/dev/null || echo 0)" -lt 1048576 ]; then
+            rm -f "dist/Claude-Desktop-darwin-universal.dmg"
+            curl -fL --retry 3 -A "$UA" "https://claude.ai/api/desktop/darwin/universal/dmg/latest/redirect" -o "dist/Claude-Desktop-darwin-universal.dmg" || true
+          fi
 
           # 4. Codex Desktop
           echo "==> Downloading Codex Desktop..."
-          CODEX_MIRROR_JSON=$(curl -fsSL "https://api.github.com/repos/NNNaughtyDog/codex-desktop-mirror-plus/releases/latest" || echo "{}")
+          CODEX_MIRROR_JSON=$(curl -fsSL -A "$UA" "https://api.github.com/repos/NNNaughtyDog/codex-desktop-mirror-plus/releases/latest" || echo "{}")
           CODEX_MSIX_URL=$(echo "$CODEX_MIRROR_JSON" | jq -r '.assets[]? | select(.name | endswith(".msix") and contains("_x64__")) | .browser_download_url' | head -n 1)
           CODEX_VER=$(echo "$CODEX_MIRROR_JSON" | jq -r '.tag_name // "latest"' | awk -F'-' '{print $NF}')
           if [ -n "$CODEX_MSIX_URL" ] && [ "$CODEX_MSIX_URL" != "null" ]; then
-            curl -fL --retry 3 "$CODEX_MSIX_URL" -o "dist/Codex-Desktop-win32-x64.msix" || true
+            curl -fL --retry 3 -A "$UA" "$CODEX_MSIX_URL" -o "dist/Codex-Desktop-win32-x64.msix" || true
           fi
-          curl -fL --retry 3 "https://persistent.oaistatic.com/sidekick/public/ChatGPT_Desktop_public_latest.dmg" -o "dist/Codex-Desktop-darwin.dmg" || true
+          curl -fL --retry 3 -A "$UA" "https://persistent.oaistatic.com/sidekick/public/ChatGPT_Desktop_public_latest.dmg" -o "dist/Codex-Desktop-darwin.dmg" || true
+
+          clean_invalid_files
 
           # Publish to GitHub Release
           SYNC_DATE=$(date -u +%Y-%m-%d)
@@ -99,12 +134,13 @@ jobs:
           sync_date = "${SYNC_DATE}"
           agy_desktop_ver = "${AGY_DESKTOP_VER}"
           agy_cli_ver = "${AGY_CLI_VER}"
+          claude_mac_ver = "${CLAUDE_MAC_VER}"
           codex_ver = "${CODEX_VER}"
 
           assets = {}
           for fname in sorted(os.listdir("dist")):
               fpath = os.path.join("dist", fname)
-              if not os.path.isfile(fpath) or os.path.getsize(fpath) < 1024:
+              if not os.path.isfile(fpath) or os.path.getsize(fpath) < 1024 * 1024:
                   continue
               h = hashlib.sha256()
               with open(fpath, "rb") as f:
@@ -115,6 +151,8 @@ jobs:
                   ver = agy_desktop_ver
               elif fname.startswith("agy_cli_"):
                   ver = agy_cli_ver
+              elif fname == "Claude-Desktop-darwin-universal.dmg":
+                  ver = claude_mac_ver
               elif fname.startswith("Codex-"):
                   ver = codex_ver
               assets[fname] = {

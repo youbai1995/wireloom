@@ -6,7 +6,6 @@ const TOOL_ID: &str = "antigravity-desktop";
 const DOWNLOAD_PAGE_URL: &str = "https://antigravity.google/download";
 const FALLBACK_BUILD: &str = "2.39.0-6460267027103744";
 const GCS_HUB_PREFIX: &str = "https://storage.googleapis.com/antigravity-public/antigravity-hub/";
-const DEFAULT_MIRROR_REPO: &str = "youbai1995/antigravity-desktop-mirror";
 
 fn progress(sink: &ProgressSink, message: impl Into<String>) {
     let _ = sink.send(InstallProgress {
@@ -95,49 +94,6 @@ fn extract_hub_url_from_html(html: &str, platform_slug: &str, filename: &str) ->
     None
 }
 
-async fn resolve_via_mirror_repo(
-    client: &reqwest::Client,
-    mirror_asset_names: &[&str],
-) -> anyhow::Result<String> {
-    let repo = std::env::var("WIRELOOM_ANTIGRAVITY_MIRROR_REPO")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| DEFAULT_MIRROR_REPO.to_string());
-    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let json: serde_json::Value = client
-        .get(&url)
-        .header("User-Agent", "wireloom-desktop-installer")
-        .timeout(std::time::Duration::from_secs(10))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-
-    let assets = json
-        .get("assets")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| anyhow::anyhow!("镜像仓库 Release 缺少 assets"))?;
-
-    for wanted in mirror_asset_names {
-        if let Some(asset) = assets.iter().find(|a| {
-            a.get("name")
-                .and_then(|n| n.as_str())
-                .is_some_and(|n| n.eq_ignore_ascii_case(wanted))
-        }) {
-            if let Some(dl) = asset
-                .get("browser_download_url")
-                .and_then(|u| u.as_str())
-                .filter(|s| !s.is_empty())
-            {
-                return Ok(dl.to_string());
-            }
-        }
-    }
-    anyhow::bail!("镜像仓库 Release 中未找到当前平台安装包")
-}
-
 async fn resolve_official_installer_url(
     client: &reqwest::Client,
     platform_slug: &str,
@@ -166,6 +122,7 @@ async fn download_from_url(
     temp: &Path,
     dest: &Path,
     sink: &ProgressSink,
+    expected_sha256: Option<&str>,
 ) -> anyhow::Result<PathBuf> {
     let result = crate::download_util::download_parallel(
         client,
@@ -177,6 +134,9 @@ async fn download_from_url(
     .and_then(|()| {
         let actual = std::fs::metadata(temp)?.len();
         anyhow::ensure!(actual > 1024, "下载的安装包文件过小或不完整");
+        if let Some(sha256) = expected_sha256 {
+            crate::download_util::verify_file_sha256(temp, sha256)?;
+        }
         std::fs::rename(temp, dest)?;
         Ok(())
     });
@@ -209,14 +169,14 @@ async fn download_installer(sink: &ProgressSink, mirror: Option<&str>) -> anyhow
                 sink,
                 format!("正在从备用地址 ({net_label}) 下载 Antigravity 桌面版安装包..."),
             );
-            match download_from_url(client, custom_url, &temp, &dest, sink).await {
+            match download_from_url(client, custom_url, &temp, &dest, sink, None).await {
                 Ok(p) => return Ok(p),
                 Err(e) => errors.push(format!("备用地址({net_label}): {e}")),
             }
         }
     }
 
-    // 2. Unified GitHub Release Mirror repository (`youbai1995/wireloom-mirrors`)
+    // 2. Unified GitHub Release Mirror repository (`youbai1995/ai-agent-mirrors`)
     //    with domestic GHProxy acceleration nodes tried first
     for (net_label, client) in &clients {
         if let Ok(asset) = crate::download_util::resolve_github_mirror_asset(
@@ -236,20 +196,16 @@ async fn download_installer(sink: &ProgressSink, mirror: Option<&str>) -> anyhow
                         asset.version
                     ),
                 );
-                match download_from_url(client, &candidate_url, &temp, &dest, sink).await {
-                    Ok(p) => return Ok(p),
-                    Err(e) => errors.push(format!("镜像源({url_label}/{net_label}): {e}")),
-                }
-            }
-        } else if let Ok(mirror_url) = resolve_via_mirror_repo(client, mirror_asset_names).await {
-            for (url_label, candidate_url) in
-                crate::download_util::github_release_candidate_urls(&mirror_url)
-            {
-                progress(
+                match download_from_url(
+                    client,
+                    &candidate_url,
+                    &temp,
+                    &dest,
                     sink,
-                    format!("正在从镜像源 ({url_label} · {net_label}) 下载 Antigravity 桌面版安装包..."),
-                );
-                match download_from_url(client, &candidate_url, &temp, &dest, sink).await {
+                    asset.sha256.as_deref(),
+                )
+                .await
+                {
                     Ok(p) => return Ok(p),
                     Err(e) => errors.push(format!("镜像源({url_label}/{net_label}): {e}")),
                 }
@@ -264,7 +220,7 @@ async fn download_installer(sink: &ProgressSink, mirror: Option<&str>) -> anyhow
             format!("正在从 Google 官方源 ({net_label}) 下载 Antigravity 桌面版安装包..."),
         );
         let official_url = resolve_official_installer_url(client, platform_slug, filename).await;
-        match download_from_url(client, &official_url, &temp, &dest, sink).await {
+        match download_from_url(client, &official_url, &temp, &dest, sink, None).await {
             Ok(p) => return Ok(p),
             Err(e) => errors.push(format!("Google 官方源({net_label}): {e}")),
         }
@@ -857,7 +813,7 @@ mod tests {
 
     #[test]
     fn validates_mirror_url_security() {
-        assert!(validate_mirror("https://github.com/youbai1995/antigravity-desktop-mirror/releases/download/v2.39.0/Antigravity-x64.exe").is_ok());
+        assert!(validate_mirror("https://github.com/youbai1995/ai-agent-mirrors/releases/download/v2.39.0/Antigravity-x64.exe").is_ok());
         assert!(validate_mirror("http://insecure.example.com/Antigravity.exe").is_err());
         assert!(validate_mirror("https://user:pass@example.com/Antigravity.exe").is_err());
     }
